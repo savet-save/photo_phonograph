@@ -14,10 +14,18 @@ val localProperties = Properties().apply {
     if (localFile.isFile) localFile.reader(Charsets.UTF_8).use { load(it) }
 }
 val signingKeys = listOf("NATIVE_KEYSTORE_PATH", "NATIVE_STORE_PASSWORD", "NATIVE_KEY_ALIAS", "NATIVE_KEY_PASSWORD")
-val hasReleaseSigning = signingKeys.any(localProperties::containsKey)
+val signingEnvironment = signingKeys.associateWith { providers.environmentVariable(it).orNull }
+val useEnvironmentSigning = signingEnvironment.values.any { it != null }
+val releaseSigning = if (useEnvironmentSigning) {
+    signingEnvironment
+} else {
+    signingKeys.associateWith(localProperties::getProperty)
+}
+val hasReleaseSigning = releaseSigning.values.any { it != null }
 if (hasReleaseSigning) {
-    val missing = signingKeys.filter { localProperties.getProperty(it).isNullOrBlank() }
-    check(missing.isEmpty()) { "Missing release signing properties in local.properties: ${missing.joinToString()}" }
+    val missing = signingKeys.filter { releaseSigning[it].isNullOrBlank() }
+    val source = if (useEnvironmentSigning) "environment" else "local.properties"
+    check(missing.isEmpty()) { "Missing release signing properties in $source: ${missing.joinToString()}" }
 }
 
 val speechDependencies = layout.buildDirectory.dir("speech-dependencies")
@@ -93,15 +101,15 @@ android {
     sourceSets.getByName("androidTest").assets.srcDir(files(testAssets).builtBy(prepareSpeechTest))
 
     if (hasReleaseSigning) {
-        val keystore = rootProject.file(localProperties.getProperty("NATIVE_KEYSTORE_PATH"))
-        check(keystore.isFile) { "Release keystore configured in local.properties was not found" }
-        val localRelease = signingConfigs.create("release") {
+        val keystore = rootProject.file(checkNotNull(releaseSigning["NATIVE_KEYSTORE_PATH"]))
+        check(keystore.isFile) { "Configured release keystore was not found" }
+        val releaseConfig = signingConfigs.create("release") {
             storeFile = keystore
-            storePassword = localProperties.getProperty("NATIVE_STORE_PASSWORD")
-            keyAlias = localProperties.getProperty("NATIVE_KEY_ALIAS")
-            keyPassword = localProperties.getProperty("NATIVE_KEY_PASSWORD")
+            storePassword = releaseSigning["NATIVE_STORE_PASSWORD"]
+            keyAlias = releaseSigning["NATIVE_KEY_ALIAS"]
+            keyPassword = releaseSigning["NATIVE_KEY_PASSWORD"]
         }
-        buildTypes.named("release") { signingConfig = localRelease }
+        buildTypes.named("release") { signingConfig = releaseConfig }
     }
 
     packaging { jniLibs.useLegacyPackaging = false }

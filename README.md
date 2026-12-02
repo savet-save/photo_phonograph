@@ -17,6 +17,19 @@
 
 GitHub Actions 检查所有打包的原生库、APK 和 AAB 的对齐，并在 Android 9（4 KB）及 Android 16（16 KB）模拟器运行图片解码和普通话转写测试。测试会读取模拟器的实际页大小。
 
+### GitHub Actions 签名打包
+
+在仓库的 **Settings → Secrets and variables → Actions** 下填写以下配置。
+
+| 类型 | 名称 | 值 |
+|---|---|---|
+| Secret | `NATIVE_KEYSTORE_BASE64` | 密钥库文件的 Base64 编码 |
+| Secret | `NATIVE_STORE_PASSWORD` | 密钥库密码 |
+| Secret | `NATIVE_KEY_PASSWORD` | 签名密钥密码 |
+| Variable 或 Secret | `NATIVE_KEY_ALIAS` | 签名密钥别名 |
+
+从 Actions 手动运行 **Signed Android Release**。工作流验证签名和 APK 的 16 KB 对齐后，将 APK 和 AAB 放入名为 `photo-phonograph-release` 的产物。 [签名工作流](.github/workflows/release.yml)
+
 ## 留声照片格式 v1
 
 ```text

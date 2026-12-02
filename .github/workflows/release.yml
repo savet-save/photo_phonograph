@@ -1,0 +1,65 @@
+name: Signed Android Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4.0.4
+      - name: Install Android platform and build tools
+        run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
+      - name: Build signed APK and AAB
+        env:
+          NATIVE_KEYSTORE_BASE64: ${{ secrets.NATIVE_KEYSTORE_BASE64 }}
+          NATIVE_STORE_PASSWORD: ${{ secrets.NATIVE_STORE_PASSWORD }}
+          NATIVE_KEY_ALIAS: ${{ vars.NATIVE_KEY_ALIAS || secrets.NATIVE_KEY_ALIAS }}
+          NATIVE_KEY_PASSWORD: ${{ secrets.NATIVE_KEY_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${NATIVE_KEYSTORE_BASE64:?Set the NATIVE_KEYSTORE_BASE64 repository secret}"
+          : "${NATIVE_STORE_PASSWORD:?Set the NATIVE_STORE_PASSWORD repository secret}"
+          : "${NATIVE_KEY_ALIAS:?Set the NATIVE_KEY_ALIAS repository variable or secret}"
+          : "${NATIVE_KEY_PASSWORD:?Set the NATIVE_KEY_PASSWORD repository secret}"
+
+          umask 077
+          signing_dir="$(mktemp -d "$RUNNER_TEMP/photo-phonograph-signing.XXXXXX")"
+          export NATIVE_KEYSTORE_PATH="$signing_dir/release.keystore"
+          trap 'rm -f -- "$NATIVE_KEYSTORE_PATH"; rmdir -- "$signing_dir"' EXIT
+          printf '%s' "$NATIVE_KEYSTORE_BASE64" | base64 --decode > "$NATIVE_KEYSTORE_PATH"
+          unset NATIVE_KEYSTORE_BASE64
+          test -s "$NATIVE_KEYSTORE_PATH"
+
+          bash ./gradlew --no-daemon --no-configuration-cache :app:assembleRelease :app:bundleRelease
+      - name: Verify release signatures and APK alignment
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk=app/build/outputs/apk/release/app-release.apk
+          aab=app/build/outputs/bundle/release/app-release.aab
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          "$tools/apksigner" verify "$apk"
+          "$tools/zipalign" -c -P 16 4 "$apk"
+          verification="$(jarsigner -J-Duser.language=en -J-Duser.country=US -verify "$aab")"
+          grep -Fx 'jar verified.' <<< "$verification"
+      - name: Upload signed release files
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: photo-phonograph-release
+          path: |
+            app/build/outputs/apk/release/app-release.apk
+            app/build/outputs/bundle/release/app-release.aab
+          if-no-files-found: error

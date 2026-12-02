@@ -22,9 +22,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-internal class PhotoLibrary(private val context: Context, private val dao: LibraryDao) {
-    internal class AudioSnapshot(val file: File, private val workspace: File) : Closeable {
-        override fun close() { workspace.deleteRecursively() }
+internal class PhotoLibrary(private val context: Context, private val dao: LibraryDao, private val cache: PhotoCache) {
+    internal class AudioSnapshot(val file: File, private val workspace: File, private val cache: PhotoCache) : Closeable {
+        override fun close() { cache.discard(workspace) }
     }
 
     private val store = PhotoStore(context)
@@ -32,7 +32,6 @@ internal class PhotoLibrary(private val context: Context, private val dao: Libra
     private val lock = Mutex()
     val photos = dao.observePhotos()
 
-    fun workspace(prefix: String): File = Files.createTempDirectory(context.cacheDir.toPath(), prefix).toFile()
     fun import(uri: Uri, workspace: File) = store.import(uri, workspace)
     fun staticCopy(pending: PhotoStore.Import.NeedsStaticCopy) = store.staticCopy(pending)
 
@@ -147,7 +146,7 @@ internal class PhotoLibrary(private val context: Context, private val dao: Libra
     }
 
     suspend fun archive(id: String, work: String) {
-        val temp = withContext(Dispatchers.IO) { workspace("archive-") }
+        val temp = cache.workspace("archive-")
         try {
             val output = File(temp, "output")
             val snapshot = onDisk {
@@ -165,12 +164,12 @@ internal class PhotoLibrary(private val context: Context, private val dao: Libra
                 old.draftAudioName?.let { File(directory(id), it).delete() }
             }
         } finally {
-            withContext(NonCancellable + Dispatchers.IO) { temp.deleteRecursively() }
+            withContext(NonCancellable + Dispatchers.IO) { cache.discard(temp) }
         }
     }
 
     suspend fun export(id: String, uri: Uri?, gallery: Boolean) {
-        val temp = withContext(Dispatchers.IO) { workspace("export-") }
+        val temp = cache.workspace("export-")
         try {
             val (photo, file) = prepareExport(id, temp)
             withContext(Dispatchers.IO) {
@@ -178,24 +177,21 @@ internal class PhotoLibrary(private val context: Context, private val dao: Libra
                 else store.copyToUri(file, checkNotNull(uri))
             }
         } finally {
-            withContext(NonCancellable + Dispatchers.IO) { temp.deleteRecursively() }
+            withContext(NonCancellable + Dispatchers.IO) { cache.discard(temp) }
         }
     }
 
     suspend fun share(id: String): Pair<File, String> {
-        val directory = withContext(Dispatchers.IO) {
-            val shared = File(context.cacheDir, "shared").apply { mkdirs() }
-            val oldest = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
-            shared.listFiles()?.filter { it.lastModified() < oldest }?.forEach { it.deleteRecursively() }
-            Files.createTempDirectory(shared.toPath(), "photo-").toFile()
-        }
+        var workspace: File? = null
         try {
+            val directory = withContext(Dispatchers.IO) { cache.shareWorkspace().also { workspace = it } }
             val (photo, file) = prepareExport(id, directory)
             val named = File(directory, photo.exportName())
             withContext(Dispatchers.IO) { Files.move(file.toPath(), named.toPath()) }
+            cache.release(directory)
             return named to photo.format.mime
         } catch (error: Exception) {
-            withContext(NonCancellable + Dispatchers.IO) { directory.deleteRecursively() }
+            withContext(NonCancellable + Dispatchers.IO) { workspace?.let(cache::discard) }
             throw error
         }
     }
@@ -264,7 +260,7 @@ internal class PhotoLibrary(private val context: Context, private val dao: Libra
     }
 
     private fun snapshotAudio(photo: LibraryPhoto): AudioSnapshot {
-        val workspace = workspace("playback-")
+        val workspace = cache.workspace("playback-")
         try {
             val audio = photo.draftAudioName?.let { name ->
                 File(directory(photo.id), name).copyTo(File(workspace, "recording.m4a"))
@@ -272,9 +268,9 @@ internal class PhotoLibrary(private val context: Context, private val dao: Libra
                 if (opened.image != image(photo)) opened.image.delete()
                 opened.payload?.audio
             } ?: throw IOException("录音无法读取")
-            return AudioSnapshot(audio, workspace)
+            return AudioSnapshot(audio, workspace, cache)
         } catch (error: Exception) {
-            workspace.deleteRecursively()
+            cache.discard(workspace)
             throw error
         }
     }

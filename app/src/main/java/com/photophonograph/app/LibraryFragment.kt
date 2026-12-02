@@ -2,28 +2,35 @@ package com.photophonograph.app
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.text.TextUtils
 import android.util.LruCache
 import android.view.Gravity
 import android.view.LayoutInflater
+import android.view.Menu
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.activity.addCallback
+import androidx.core.view.GravityCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.isVisible
+import androidx.drawerlayout.widget.DrawerLayout
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.activityViewModels
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.navigation.fragment.findNavController
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
+import com.google.android.material.navigation.NavigationView
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -42,6 +49,23 @@ class LibraryFragment : Fragment() {
         val adapter = AlbumAdapter(model.library, scope) { id -> host.showPhoto(id) }
         album.gallery.adapter = adapter
         album.add.setOnClickListener { host.addPhoto() }
+        album.openMenu.setOnClickListener { album.openDrawer(GravityCompat.START) }
+        album.navigation.setNavigationItemSelectedListener { item ->
+            album.closeDrawer(GravityCompat.START, false)
+            findNavController().navigate(item.itemId)
+            true
+        }
+        val drawerBack = host.onBackPressedDispatcher.addCallback(viewLifecycleOwner, enabled = false) {
+            album.closeDrawer(GravityCompat.START)
+        }
+        album.addDrawerListener(object : DrawerLayout.SimpleDrawerListener() {
+            override fun onDrawerSlide(drawerView: View, slideOffset: Float) {
+                drawerBack.isEnabled = slideOffset > 0f
+            }
+
+            override fun onDrawerOpened(drawerView: View) { drawerBack.isEnabled = true }
+            override fun onDrawerClosed(drawerView: View) { drawerBack.isEnabled = false }
+        })
         scope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 model.photos.collect { photos ->
@@ -53,7 +77,18 @@ class LibraryFragment : Fragment() {
     }
 }
 
-private class AlbumView(context: Context) : LinearLayout(context) {
+private class AlbumView(context: Context) : DrawerLayout(context) {
+    val openMenu = context.iconButton(R.drawable.ic_menu, "打开侧边菜单", inkColor, Color.TRANSPARENT) {}.apply {
+        id = R.id.album_menu
+    }
+    val navigation = NavigationView(context).apply {
+        setBackgroundColor(paperColor)
+        addHeaderView(context.label(context.getString(R.string.app_name), 22f, bold = true).apply {
+            setPadding(context.dp(20), context.dp(24), context.dp(20), context.dp(12))
+        })
+        menu.add(Menu.NONE, R.id.settingsFragment, 0, "设置").setIcon(R.drawable.ic_settings)
+        menu.add(Menu.NONE, R.id.aboutFragment, 1, "关于").setIcon(R.drawable.ic_info)
+    }
     val gallery = RecyclerView(context).apply {
         id = R.id.album_grid
         layoutManager = GridLayoutManager(context, (resources.configuration.screenWidthDp / 158).coerceIn(2, 5))
@@ -71,13 +106,21 @@ private class AlbumView(context: Context) : LinearLayout(context) {
     }
 
     init {
-        orientation = VERTICAL
-        setBackgroundColor(paperColor)
+        id = R.id.album_drawer
+        val album = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(paperColor)
+        }
         val title = context.label("我的相册", 28f, bold = true).apply {
-            setPadding(context.dp(20), context.dp(14), context.dp(20), context.dp(12))
             ViewCompat.setAccessibilityHeading(this, true)
         }
-        addView(title, LayoutParams(-1, -2))
+        val toolbar = LinearLayout(context).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(context.dp(8), context.dp(8), context.dp(16), context.dp(8))
+            addView(openMenu, LinearLayout.LayoutParams(context.dp(48), context.dp(48)))
+            addView(title, LinearLayout.LayoutParams(-1, -2).apply { marginStart = context.dp(8) })
+        }
+        album.addView(toolbar, LinearLayout.LayoutParams(-1, -2))
         val content = FrameLayout(context)
         content.addView(gallery, FrameLayout.LayoutParams(-1, -1))
         content.addView(empty, FrameLayout.LayoutParams(-1, -1))
@@ -85,7 +128,10 @@ private class AlbumView(context: Context) : LinearLayout(context) {
             marginEnd = context.dp(20)
             bottomMargin = context.dp(20)
         })
-        addView(content, LayoutParams(-1, 0, 1f))
+        album.addView(content, LinearLayout.LayoutParams(-1, 0, 1f))
+        addView(album, LayoutParams(-1, -1))
+        val drawerWidth = minOf(280, resources.configuration.screenWidthDp - 56).coerceAtLeast(176)
+        addView(navigation, LayoutParams(context.dp(drawerWidth), -1, GravityCompat.START))
     }
 }
 

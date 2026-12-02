@@ -18,7 +18,6 @@ import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
-import java.io.File
 
 class CameraActivity : ComponentActivity() {
     private var capture: ImageCapture? = null
@@ -80,8 +79,9 @@ class CameraActivity : ComponentActivity() {
 
     private fun capturePhoto(preview: PreviewView, button: Button, status: TextView) {
         val camera = capture ?: return
+        val cache = (application as PhotoApp).cache
         val file = try {
-            File.createTempFile("capture-", ".jpg", cacheDir)
+            cache.captureFile()
         } catch (_: java.io.IOException) {
             status.text = "存储空间不足，无法拍照"
             return
@@ -93,7 +93,7 @@ class CameraActivity : ComponentActivity() {
             object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(output: ImageCapture.OutputFileResults) {
                     if (isDestroyed || isFinishing) {
-                        file.delete()
+                        cache.discard(file)
                         return
                     }
                     setResult(RESULT_OK, Intent().putExtra(PHOTO_PATH, file.absolutePath))
@@ -101,7 +101,7 @@ class CameraActivity : ComponentActivity() {
                 }
 
                 override fun onError(error: ImageCaptureException) {
-                    file.delete()
+                    cache.discard(file)
                     status.text = "拍摄失败，请重试"
                     button.isEnabled = true
                 }

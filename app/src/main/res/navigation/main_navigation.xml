@@ -6,6 +6,12 @@
         android:id="@+id/libraryFragment"
         android:name="com.photophonograph.app.LibraryFragment" />
     <fragment
+        android:id="@+id/settingsFragment"
+        android:name="com.photophonograph.app.SettingsFragment" />
+    <fragment
+        android:id="@+id/aboutFragment"
+        android:name="com.photophonograph.app.AboutFragment" />
+    <fragment
         android:id="@+id/photoViewerFragment"
         android:name="com.photophonograph.app.PhotoViewerFragment">
         <argument android:name="photoId" app:argType="string" />

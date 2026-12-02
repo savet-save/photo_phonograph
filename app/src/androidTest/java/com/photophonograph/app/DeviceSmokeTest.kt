@@ -25,6 +25,7 @@ import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.TextView
 import androidx.core.content.FileProvider
 import androidx.test.core.app.ActivityScenario
@@ -32,6 +33,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.k2fsa.sherpa.onnx.WaveReader
 import com.google.android.material.button.MaterialButton
+import com.google.android.material.materialswitch.MaterialSwitch
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteOrder
@@ -42,6 +44,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -163,6 +166,13 @@ class DeviceSmokeTest {
                     play?.performClick()
                 }
                 untilDisplayed(screen, "暂停")
+                screen.onActivity { activity ->
+                    assertTrue(activity.window.decorView.findText("录音")?.performClick() == true)
+                }
+                clickDialogButton("覆盖现有录音？", "新录音保存成功后会覆盖原录音和字幕。", "取消")
+                screen.onActivity { activity ->
+                    assertNotNull(activity.window.decorView.findText("录音已保存"))
+                }
             }
         } finally {
             if (gallery) app.contentResolver.delete(uri, null, null)
@@ -318,10 +328,10 @@ class DeviceSmokeTest {
             second = other
             ActivityScenario.launch<MainActivity>(Intent(app, MainActivity::class.java)).use { screen ->
                 screen.onActivity { it.showPhoto(first.id, listOf(first.id, other.id)) }
-                setCaptions(screen, false)
                 val fitted = photoViewport(screen, first.name)
                 screen.onActivity { activity ->
                     val captionToggle = activity.findViewById<View>(R.id.caption_toggle)
+                    assertFalse("A photo without text should not enable captions", captionToggle.isEnabled)
                     val toggleLocation = IntArray(2).also(captionToggle::getLocationOnScreen)
                     if (activity.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
                         assertTrue("Controls should be left of the photograph", toggleLocation[0] + captionToggle.width <= fitted.area.left)
@@ -349,6 +359,91 @@ class DeviceSmokeTest {
             app.library.delete(first.id)
             second?.let { app.library.delete(it.id) }
         }
+    }
+
+    @Test
+    fun albumMenuPersistsRecordingPreferenceAndClearsOnlyAvailableCache() = runBlocking {
+        val app = instrumentation.targetContext.applicationContext as PhotoApp
+        val active = app.cache.workspace("recording-")
+        val recording = File(active, "in-progress.m4a").apply { writeBytes(byteArrayOf(3, 1, 4)) }
+        val share = app.cache.shareWorkspace()
+        val readyShare = File(share, "share.jpg").apply { writeBytes(ByteArray(4096)) }
+        app.cache.release(share)
+        val source = temp.newFile("cache-test.png")
+        val bitmap = Bitmap.createBitmap(48, 32, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLUE) }
+        source.outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+        bitmap.recycle()
+        val originalBytes = source.readBytes()
+        val draft = (PhotoStore(app).import(Uri.fromFile(source), temp.newFolder()) as PhotoStore.Import.Ready).draft
+        val saved = app.library.add(draft.copy(transcript = "已保存的字幕", transcriptStatus = TranscriptStatus.EDITED))
+        val storedImage = File(app.filesDir, "library/" + saved.id + "/" + saved.imageName)
+        try {
+            ActivityScenario.launch<MainActivity>(Intent(app, MainActivity::class.java)).use { screen ->
+                openAlbumMenuItem(screen, "关于", R.id.aboutFragment)
+                untilDisplayed(screen, "版本", match = { it.startsWith("版本 ") })
+                untilDisplayed(screen, "离线转写模型")
+                screen.onActivity { activity ->
+                    assertTrue(activity.window.decorView.findText("查看模型来源与许可证")?.performClick() == true)
+                }
+                clickDialogButton("模型来源与许可证", "Version 2.0, January 2004", "关闭")
+                screen.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+                untilDisplayed(screen, "我的相册")
+                openAlbumMenuItem(screen, "设置", R.id.settingsFragment)
+                screen.onActivity { activity ->
+                    val confirmation = activity.findViewById<MaterialSwitch>(R.id.confirm_overwrite)
+                    assertTrue(confirmation.isChecked)
+                    confirmation.performClick()
+                }
+                screen.recreate()
+                untilDisplayed(screen, "重录前确认覆盖")
+                untilDisplayed(screen, "可清理缓存（大写单位）", match = {
+                    it.startsWith("可清理缓存 · ") && it.substringAfter(" · ").none(Char::isLowerCase)
+                })
+                screen.onActivity { activity ->
+                    val confirmation = activity.findViewById<MaterialSwitch>(R.id.confirm_overwrite)
+                    assertFalse(confirmation.isChecked)
+                    confirmation.performClick()
+                    assertTrue(activity.findViewById<View>(R.id.clear_cache).performClick())
+                }
+                untilDisplayed(screen, "已清理（大写单位）", match = {
+                    it.startsWith("已清理 ") && it.substringAfter("已清理 ").none(Char::isLowerCase)
+                })
+            }
+            assertFalse("Completed share should be removed", readyShare.exists())
+            assertArrayEquals(byteArrayOf(3, 1, 4), recording.readBytes())
+            assertArrayEquals(originalBytes, storedImage.readBytes())
+            assertEquals("已保存的字幕", app.library.photos.first().first { it.id == saved.id }.transcript)
+        } finally {
+            app.cache.discard(active)
+            app.cache.discard(share)
+            app.library.delete(saved.id)
+        }
+    }
+
+    private fun openAlbumMenuItem(screen: ActivityScenario<MainActivity>, title: String, itemId: Int) {
+        untilDisplayed(screen, "我的相册")
+        screen.onActivity { activity -> activity.findViewById<View>(R.id.album_menu).performClick() }
+        untilDisplayed(screen, title)
+        screen.onActivity { activity -> assertTrue(activity.findViewById<View>(itemId).performClick()) }
+    }
+
+    private fun clickDialogButton(title: String, bodyText: String, button: String) {
+        val deadline = SystemClock.elapsedRealtime() + 5_000
+        val automation = instrumentation.uiAutomation
+        do {
+            val root = automation.rootInActiveWindow
+            if (root?.findAccessibilityNodeInfosByText(title)?.isNotEmpty() == true) {
+                assertTrue("Dialog <$title> did not show <$bodyText>",
+                    root.findAccessibilityNodeInfosByText(bodyText).isNotEmpty())
+                val action = root.findAccessibilityNodeInfosByText(button).firstOrNull { it.isClickable }
+                assertTrue("Dialog <$title> did not offer <$button>",
+                    action?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true)
+                instrumentation.waitForIdleSync()
+                return
+            }
+            SystemClock.sleep(50)
+        } while (SystemClock.elapsedRealtime() < deadline)
+        throw AssertionError("Dialog <$title> did not appear")
     }
 
     private data class PhotoViewport(val area: Rect, val scale: Float, val left: Float)

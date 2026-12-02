@@ -50,6 +50,11 @@ internal class EditorViewModel(application: Application) : AndroidViewModel(appl
     val recordingState = recording.asStateFlow()
     val captionsVisible = captions.asStateFlow()
     val events = eventChannel.receiveAsFlow()
+    val confirmRecordingOverwrite get() = preferences.getBoolean("confirm_recording_overwrite", true)
+
+    fun setConfirmRecordingOverwrite(enabled: Boolean) {
+        preferences.edit { putBoolean("confirm_recording_overwrite", enabled) }
+    }
 
     fun toggleCaptions() {
         val visible = !captions.value
@@ -63,7 +68,7 @@ internal class EditorViewModel(application: Application) : AndroidViewModel(appl
 
     private fun importPhotos(uris: List<Uri>, captured: File? = null) {
         if (uris.isEmpty() || importing.value.loading || importing.value.staticCopyName != null) {
-            captured?.delete()
+            captured?.let(app.cache::discard)
             return
         }
         importing.value = ImportState(loading = true)
@@ -86,7 +91,7 @@ internal class EditorViewModel(application: Application) : AndroidViewModel(appl
                     }
                 }
             } finally {
-                if (captured != null) withContext(NonCancellable + Dispatchers.IO) { captured.delete() }
+                if (captured != null) withContext(NonCancellable + Dispatchers.IO) { app.cache.discard(captured) }
                 importing.value = ImportState()
             }
             if (imported.isNotEmpty()) eventChannel.trySend(Event.OpenPhotos(imported))
@@ -100,7 +105,7 @@ internal class EditorViewModel(application: Application) : AndroidViewModel(appl
     }
 
     private suspend fun importPhoto(uri: Uri): LibraryPhoto? {
-        val workspace = library.workspace("import-")
+        val workspace = app.cache.workspace("import-")
         try {
             val draft = when (val result = withContext(Dispatchers.IO) { library.import(uri, workspace) }) {
                 is PhotoStore.Import.Ready -> result.draft
@@ -120,7 +125,7 @@ internal class EditorViewModel(application: Application) : AndroidViewModel(appl
             }
             return library.add(draft)
         } finally {
-            withContext(NonCancellable + Dispatchers.IO) { workspace.deleteRecursively() }
+            withContext(NonCancellable + Dispatchers.IO) { app.cache.discard(workspace) }
         }
     }
 
@@ -128,7 +133,7 @@ internal class EditorViewModel(application: Application) : AndroidViewModel(appl
         if (recording.value != null) return
         var workspace: File? = null
         try {
-            val directory = library.workspace("recording-")
+            val directory = app.cache.workspace("recording-")
             workspace = directory
             val active = MicrophoneRecording.start(app, File(directory, "recording.m4a"))
             recorder = ActiveRecording(id, directory, active)
@@ -136,7 +141,7 @@ internal class EditorViewModel(application: Application) : AndroidViewModel(appl
             active.onError = { if (recorder?.recording === active) stopRecording() }
             recording.value = RecordingState(id, SystemClock.elapsedRealtime())
         } catch (error: Exception) {
-            workspace?.deleteRecursively()
+            workspace?.let(app.cache::discard)
             report("无法开始录音", error)
         }
     }
@@ -163,7 +168,7 @@ internal class EditorViewModel(application: Application) : AndroidViewModel(appl
             } catch (error: Exception) {
                 report("无法保存录音", error)
             } finally {
-                withContext(Dispatchers.IO) { active.workspace.deleteRecursively() }
+                withContext(Dispatchers.IO) { app.cache.discard(active.workspace) }
                 recording.value = null
             }
         }

@@ -1,0 +1,14 @@
+中文 Zipformer Small CTC INT8 ONNX
+
+模型标识 sherpa-onnx-streaming-zipformer-small-ctc-zh-int8-2025-04-01
+发布者 csukuangfj
+许可证 Apache License, Version 2.0
+
+模型发布与固定修订
+https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-small-ctc-zh-int8-2025-04-01/tree/763e4e5169ede1a08c65ee03b20ee6adb797ad0a
+
+Icefall 原始 PyTorch 权重
+https://huggingface.co/csukuangfj/icefall-streaming-zipformer-small-ctc-zh-2025-04-01
+
+随应用原样打包的模型文件为 model.int8.onnx、tokens.txt 和 bbpe.model。
+许可证全文随 APK 提供，位于 assets/licenses/sherpa-onnx.txt。

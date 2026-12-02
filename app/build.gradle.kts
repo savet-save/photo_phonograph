@@ -178,6 +178,7 @@ dependencies {
     implementation("androidx.camera:camera-view:1.4.2")
     implementation(libs.androidx.appcompat)
     implementation(libs.androidx.navigation.fragment)
+    implementation(libs.androidx.drawerlayout)
     implementation(libs.androidx.recyclerview)
     implementation(libs.androidx.viewpager2)
     implementation(libs.material)

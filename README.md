@@ -4,7 +4,15 @@
 
 横屏详情页左侧集中显示操作，右侧显示照片。双指捏合可缩放，放大后可单指拖动。缩回适屏大小后，继续左右滑动切换照片。
 
+在「我的相册」从左侧滑出菜单，或点左上角菜单按钮，可打开「设置」和「关于」。设置中可查看、清理缓存，也可调整重录前的覆盖确认，默认开启。
+
 停录后先自动保存到应用私有目录，录音可直接播放。普通话转写在设备后台进行，成功后自动更新字幕，失败时仍可播放录音、重新转写或手动输入。导出的 JPG/PNG 包含原图、录音和字幕，可在本 App 重新打开。分享时选择发送原文件，平台重新编码图片可能移除附加数据。
+
+## 离线转写模型
+
+普通话转写使用 csukuangfj 发布的 `sherpa-onnx-streaming-zipformer-small-ctc-zh-int8-2025-04-01`。该版本为中文 Zipformer Small CTC 的 INT8 ONNX 导出，模型发布卡标明采用 Apache License 2.0，原始 PyTorch 权重来自 Icefall。 [固定版本的模型与测试语音](https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-small-ctc-zh-int8-2025-04-01/tree/763e4e5169ede1a08c65ee03b20ee6adb797ad0a) · [Icefall 原始权重](https://huggingface.co/csukuangfj/icefall-streaming-zipformer-small-ctc-zh-2025-04-01)
+
+构建按固定修订及 SHA-256 校验模型文件后原样打包。APK 随附模型来源声明和 Apache License 2.0 全文，可在应用的「关于」页离线查看。运行库的许可证和第三方声明随本地模块打包。 [模型来源声明](app/src/main/assets/licenses/zipformer-small-ctc-zh-int8.txt) · [Apache License 2.0 全文](sherpa-onnx/src/main/assets/licenses/sherpa-onnx.txt) · [运行库许可](sherpa-onnx/README.md)
 
 ## 构建与验证
 
@@ -15,7 +23,7 @@
 .\gradlew.bat :app:connectedDebugAndroidTest
 ```
 
-本地 `:sherpa-onnx` 模块提供 sherpa-onnx 2.0.3 的 Java/Kotlin API、JNI 和 ONNX Runtime，构建直接使用模块内的库。首次构建会下载已固定版本和 SHA-256 的中文 Zipformer Small CTC INT8 模型并打包进 App。运行时可离线录音、转写和编辑。通用 APK 包含 arm64-v8a、armeabi-v7a、x86 与 x86_64。 [本地运行库](sherpa-onnx/) · [模型文件与测试语音](https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-small-ctc-zh-int8-2025-04-01/tree/763e4e5169ede1a08c65ee03b20ee6adb797ad0a) · [上游模型许可](https://huggingface.co/csukuangfj/icefall-streaming-zipformer-small-ctc-zh-2025-04-01)
+本地 `:sherpa-onnx` 模块提供 sherpa-onnx 2.0.3 的 Java/Kotlin API、JNI 和 ONNX Runtime，构建直接使用模块内的库。首次构建会下载离线转写模型。通用 APK 包含 arm64-v8a、armeabi-v7a、x86 与 x86_64。 [本地运行库](sherpa-onnx/)
 
 本地 Release 签名从 `local.properties` 读取 `NATIVE_KEYSTORE_PATH`、`NATIVE_STORE_PASSWORD`、`NATIVE_KEY_ALIAS` 和 `NATIVE_KEY_PASSWORD`。配置后可用 `.\gradlew.bat :app:assembleRelease :app:bundleRelease` 构建签名 APK 和 AAB。
 

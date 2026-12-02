@@ -11,7 +11,8 @@ import kotlinx.coroutines.sync.Mutex
 
 class PhotoApp : Application() {
     private val database by lazy { Room.databaseBuilder(this, LibraryDatabase::class.java, "library.db").build() }
-    internal val library by lazy { PhotoLibrary(this, database.photos()) }
+    internal val cache by lazy { PhotoCache(cacheDir) }
+    internal val library by lazy { PhotoLibrary(this, database.photos(), cache) }
     internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     internal val recognitionLock = Mutex()
 

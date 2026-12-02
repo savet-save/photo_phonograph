@@ -69,21 +69,15 @@ class PhotoViewerFragment : Fragment() {
         ui.back.setOnClickListener { findNavController().popBackStack() }
         ui.previous.setOnClickListener { ui.pager.setCurrentItem(ui.pager.currentItem - 1, true) }
         ui.next.setOnClickListener { ui.pager.setCurrentItem(ui.pager.currentItem + 1, true) }
-        ui.captions.setOnClickListener {
-            model.toggleCaptions()
-            if (model.captionsVisible.value && selected?.transcript.isNullOrBlank()) {
-                model.message(if (selected?.hasAudio == true && selected?.transcriptStatus == TranscriptStatus.PENDING)
-                    "字幕转写完成后会自动显示" else "这张照片暂无字幕")
-            }
-        }
+        ui.captions.setOnClickListener { model.toggleCaptions() }
         ui.more.setOnClickListener { selected?.let { showPhotoActions(it, host) } }
         ui.record.setOnClickListener {
             val photo = selected ?: return@setOnClickListener
             if (model.recordingState.value?.since != null) model.stopRecording()
-            else if (photo.hasAudio) {
+            else if (photo.hasAudio && model.confirmRecordingOverwrite) {
                 MaterialAlertDialogBuilder(requireContext())
-                    .setTitle("重新录音")
-                    .setMessage("新录音保存成功后会替换这张照片的录音和字幕。")
+                    .setTitle("覆盖现有录音？")
+                    .setMessage("新录音保存成功后会覆盖原录音和字幕。")
                     .setNegativeButton("取消", null)
                     .setPositiveButton("开始录音") { _, _ -> beginRecording(host, photo.id) }
                     .show()
@@ -133,8 +127,7 @@ class PhotoViewerFragment : Fragment() {
                 } }
                 launch { model.recordingState.collect { render() } }
                 launch { model.captionsVisible.collect { visible ->
-                    ui.captions.isChecked = visible
-                    ViewCompat.setStateDescription(ui.captions, if (visible) "已开启" else "已关闭")
+                    updateCaptionButton(ui)
                     adapter.showCaptions(visible)
                 } }
                 launch { while (true) {
@@ -224,7 +217,7 @@ class PhotoViewerFragment : Fragment() {
         ui.next.alpha = if (ui.next.isEnabled) 1f else 0.35f
         ui.pager.isUserInputEnabled = !capturing
         ui.more.isEnabled = photo != null && !active
-        ui.captions.isEnabled = photo != null
+        updateCaptionButton(ui)
         ui.title.text = photo?.name.orEmpty()
         ui.status.text = when {
             capturing -> "录音中"
@@ -244,6 +237,20 @@ class PhotoViewerFragment : Fragment() {
         ui.seek.max = (photo?.durationMs ?: 0).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
         ui.seek.isEnabled = !active && player?.ready == true
         updateTime(ui)
+    }
+
+    private fun updateCaptionButton(ui: ViewerView) {
+        val available = !selected?.transcript.isNullOrBlank()
+        val checked = available && model.captionsVisible.value
+        // MaterialButton only updates its checked state while enabled.
+        if (available) ui.captions.isEnabled = true
+        ui.captions.isChecked = checked
+        ui.captions.isEnabled = available
+        ViewCompat.setStateDescription(ui.captions, when {
+            !available -> "暂无字幕"
+            checked -> "已开启"
+            else -> "已关闭"
+        })
     }
 
     private fun updateTime(ui: ViewerView) {
@@ -308,8 +315,8 @@ private class ViewerView(context: Context) : LinearLayout(context) {
         id = R.id.caption_toggle
         isCheckable = true
         backgroundTintList = ColorStateList(
-            arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-            intArrayOf(accentContainer, Color.TRANSPARENT),
+            arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf(android.R.attr.state_checked), intArrayOf()),
+            intArrayOf(Color.TRANSPARENT, accentContainer, Color.TRANSPARENT),
         )
     }
     val position = context.label("", 13f, mutedColor).apply { gravity = Gravity.CENTER }

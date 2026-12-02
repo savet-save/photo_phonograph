@@ -5,8 +5,8 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.view.MotionEvent
-import android.view.ScaleGestureDetector
 import androidx.appcompat.widget.AppCompatImageView
+import kotlin.math.hypot
 
 internal class ZoomPhotoView(context: Context) : AppCompatImageView(context) {
     private val transform = Matrix()
@@ -18,25 +18,7 @@ internal class ZoomPhotoView(context: Context) : AppCompatImageView(context) {
     private var lastY = 0f
     private var focusX = 0f
     private var focusY = 0f
-    private val scaleDetector = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
-        override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
-            focusX = detector.focusX
-            focusY = detector.focusY
-            return true
-        }
-
-        override fun onScale(detector: ScaleGestureDetector): Boolean {
-            val nextZoom = (zoom * detector.scaleFactor).coerceIn(1f, MAX_ZOOM)
-            val change = nextZoom / zoom
-            imageLeft = detector.focusX - (focusX - imageLeft) * change
-            imageTop = detector.focusY - (focusY - imageTop) * change
-            focusX = detector.focusX
-            focusY = detector.focusY
-            zoom = nextZoom
-            applyTransform()
-            return true
-        }
-    }).apply { isQuickScaleEnabled = false }
+    private var pinchSpan = 0f
 
     init { scaleType = ScaleType.MATRIX }
 
@@ -70,17 +52,25 @@ internal class ZoomPhotoView(context: Context) : AppCompatImageView(context) {
                 lastY = event.y
                 if (zoom > 1f) parent.requestDisallowInterceptTouchEvent(true)
             }
-            MotionEvent.ACTION_POINTER_DOWN -> parent.requestDisallowInterceptTouchEvent(true)
-            MotionEvent.ACTION_POINTER_UP -> {
-                val remaining = if (event.actionIndex == 0) 1 else 0
-                lastX = event.getX(remaining)
-                lastY = event.getY(remaining)
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                parent.requestDisallowInterceptTouchEvent(true)
+                if (event.pointerCount == 2) trackPinch(event, 0, 1, resize = false)
             }
-        }
-        scaleDetector.onTouchEvent(event)
-        when (event.actionMasked) {
+            MotionEvent.ACTION_POINTER_UP -> {
+                if (event.pointerCount == 2) {
+                    val remaining = if (event.actionIndex == 0) 1 else 0
+                    lastX = event.getX(remaining)
+                    lastY = event.getY(remaining)
+                    pinchSpan = 0f
+                } else if (event.actionIndex < 2) {
+                    val remaining = if (event.actionIndex == 0) 1 else 0
+                    trackPinch(event, remaining, 2, resize = false)
+                }
+            }
             MotionEvent.ACTION_MOVE -> {
-                if (event.pointerCount == 1 && zoom > 1f) {
+                if (event.pointerCount >= 2) {
+                    trackPinch(event, 0, 1, resize = true)
+                } else if (zoom > 1f) {
                     imageLeft += event.x - lastX
                     imageTop += event.y - lastY
                     applyTransform()
@@ -88,9 +78,34 @@ internal class ZoomPhotoView(context: Context) : AppCompatImageView(context) {
                     lastY = event.y
                 }
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> parent.requestDisallowInterceptTouchEvent(false)
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                pinchSpan = 0f
+                parent.requestDisallowInterceptTouchEvent(false)
+            }
         }
         return true
+    }
+
+    private fun trackPinch(event: MotionEvent, first: Int, second: Int, resize: Boolean) {
+        val x1 = event.getX(first)
+        val y1 = event.getY(first)
+        val x2 = event.getX(second)
+        val y2 = event.getY(second)
+        val span = hypot(x2 - x1, y2 - y1)
+        val centerX = (x1 + x2) / 2f
+        val centerY = (y1 + y2) / 2f
+        // Follow the fingers down to fit size even below the platform detector's minimum span.
+        if (resize && pinchSpan > 0f) {
+            val nextZoom = (zoom * (span / pinchSpan)).coerceIn(1f, MAX_ZOOM)
+            val change = nextZoom / zoom
+            imageLeft = centerX - (focusX - imageLeft) * change
+            imageTop = centerY - (focusY - imageTop) * change
+            zoom = nextZoom
+            applyTransform()
+        }
+        focusX = centerX
+        focusY = centerY
+        pinchSpan = span
     }
 
     private fun applyTransform() {

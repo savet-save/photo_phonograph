@@ -18,6 +18,8 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4.0.4
       - name: Build and test
         run: |
           sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
@@ -51,6 +53,8 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4.0.4
       - name: Build instrumentation APKs
         run: |
           sdkmanager 'platforms;android-36'

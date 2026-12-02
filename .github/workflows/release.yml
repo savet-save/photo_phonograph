@@ -173,7 +173,27 @@ jobs:
           fi
 
           if [[ -z "$draft" ]]; then
-            gh release create "$RELEASE_TAG" --verify-tag --draft --title "$RELEASE_TAG" --generate-notes
+            previous_tag="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+              --jq '.[] | select(.draft == false and .prerelease == false) | [.published_at, .tag_name] | @tsv' \
+              | sort | tail -n 1 | cut -f 2)"
+            notes="$RUNNER_TEMP/photo-phonograph-release-notes.md"
+            if [[ -z "$previous_tag" ]]; then
+              node scripts/readme-release-notes.mjs "$GITHUB_SERVER_URL/$GH_REPO" "$RELEASE_TAG" > "$notes"
+            else
+              gh api --method POST "repos/$GH_REPO/releases/generate-notes" \
+                -f tag_name="$RELEASE_TAG" -f previous_tag_name="$previous_tag" --jq '.body' > "$notes"
+              if ! grep -q '^\* ' "$notes"; then
+                # Direct pushes do not appear in GitHub's pull request list.
+                changes="$(gh api --paginate "repos/$GH_REPO/compare/$previous_tag...$RELEASE_TAG?per_page=100" \
+                  --jq '.commits[] | select((.parents | length) < 2) |
+                    "* " + (.commit.message | split("\n")[0]) + " ([" + .sha[0:7] + "](" + .html_url + "))"')"
+                if [[ -n "$changes" ]]; then
+                  generated_notes="$(cat "$notes")"
+                  printf "## What's Changed\n\n%s\n\n%s\n" "$changes" "$generated_notes" > "$notes"
+                fi
+              fi
+            fi
+            gh release create "$RELEASE_TAG" --verify-tag --draft --title "$RELEASE_TAG" --notes-file "$notes"
           fi
           apk_dir=app/build/outputs/apk/release
           gh release upload "$RELEASE_TAG" --clobber \

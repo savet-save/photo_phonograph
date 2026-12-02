@@ -11,7 +11,9 @@
 .\gradlew.bat :app:connectedDebugAndroidTest
 ```
 
-首次构建会下载已固定版本和 SHA-256 的 sherpa-onnx AAR 和中文 Zipformer Small CTC INT8 模型。AAR 提供 JNI 和 ONNX Runtime，模型打包进 App。运行时可离线录音、转写和编辑。通用 APK 包含 arm64-v8a、armeabi-v7a、x86 与 x86_64。 [sherpa-onnx 2.0.3](https://github.com/k2-fsa/sherpa-onnx/releases/tag/v2.0.3) · [模型文件与测试语音](https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-small-ctc-zh-int8-2025-04-01/tree/763e4e5169ede1a08c65ee03b20ee6adb797ad0a) · [上游模型许可](https://huggingface.co/csukuangfj/icefall-streaming-zipformer-small-ctc-zh-2025-04-01)
+本地 `:sherpa-onnx` 模块提供 sherpa-onnx 2.0.3 的 Java/Kotlin API、JNI 和 ONNX Runtime，构建直接使用模块内的库。首次构建会下载已固定版本和 SHA-256 的中文 Zipformer Small CTC INT8 模型并打包进 App。运行时可离线录音、转写和编辑。通用 APK 包含 arm64-v8a、armeabi-v7a、x86 与 x86_64。 [本地运行库](sherpa-onnx/) · [模型文件与测试语音](https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-small-ctc-zh-int8-2025-04-01/tree/763e4e5169ede1a08c65ee03b20ee6adb797ad0a) · [上游模型许可](https://huggingface.co/csukuangfj/icefall-streaming-zipformer-small-ctc-zh-2025-04-01)
+
+本地 Release 签名从 `local.properties` 读取 `NATIVE_KEYSTORE_PATH`、`NATIVE_STORE_PASSWORD`、`NATIVE_KEY_ALIAS` 和 `NATIVE_KEY_PASSWORD`。配置后可用 `.\gradlew.bat :app:assembleRelease :app:bundleRelease` 构建签名 APK 和 AAB。
 
 GitHub Actions 检查所有打包的原生库、APK 和 AAB 的对齐，并在 Android 9（4 KB）及 Android 16（16 KB）模拟器运行图片解码和普通话转写测试。测试会读取模拟器的实际页大小。
 

@@ -2,14 +2,25 @@ import java.net.URI
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
+import java.util.Properties
 
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
 }
 
+val localProperties = Properties().apply {
+    val localFile = rootProject.file("local.properties")
+    if (localFile.isFile) localFile.reader(Charsets.UTF_8).use { load(it) }
+}
+val signingKeys = listOf("NATIVE_KEYSTORE_PATH", "NATIVE_STORE_PASSWORD", "NATIVE_KEY_ALIAS", "NATIVE_KEY_PASSWORD")
+val hasReleaseSigning = signingKeys.any(localProperties::containsKey)
+if (hasReleaseSigning) {
+    val missing = signingKeys.filter { localProperties.getProperty(it).isNullOrBlank() }
+    check(missing.isEmpty()) { "Missing release signing properties in local.properties: ${missing.joinToString()}" }
+}
+
 val speechDependencies = layout.buildDirectory.dir("speech-dependencies")
-val sherpaAar = speechDependencies.map { it.file("sherpa-onnx-2.0.3.aar") }
 val modelAssets = speechDependencies.map { it.dir("assets") }
 val testAssets = speechDependencies.map { it.dir("test-assets") }
 val modelBase = "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-small-ctc-zh-int8-2025-04-01/resolve/763e4e5169ede1a08c65ee03b20ee6adb797ad0a"
@@ -46,7 +57,6 @@ fun fetchVerified(url: String, local: File, expected: String) {
 
 val prepareSpeech = tasks.register("prepareSpeech") {
     val artifacts = listOf(
-        Triple(sherpaAar.get().asFile, "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-2.0.3.aar", "4c766e2e74c9d33d595338c21fe3b305c73ba45d47e96a235675c33142a2ec50"),
         Triple(modelAssets.get().file("asr/model.int8.onnx").asFile, "$modelBase/model.int8.onnx", "68c9c943840f7d9cf3e8a4970ba50f404feb5277f611fa82b7e72267786fa84a"),
         Triple(modelAssets.get().file("asr/tokens.txt").asFile, "$modelBase/tokens.txt", "6fed8c6c248516f38e7faa19404b57413e8ce259f1cbc1fa4aebc86eac32fdfd"),
         Triple(modelAssets.get().file("asr/bbpe.model").asFile, "$modelBase/bbpe.model", "503204e0690eff065e30d0e01898c9ab06d0e6dc376a741eb6846198f95b2f82"),
@@ -82,12 +92,19 @@ android {
     sourceSets.getByName("main").assets.srcDir(files(modelAssets).builtBy(prepareSpeech))
     sourceSets.getByName("androidTest").assets.srcDir(files(testAssets).builtBy(prepareSpeechTest))
 
-    packaging {
-        jniLibs {
-            useLegacyPackaging = false
-            excludes += setOf("**/libsherpa-onnx-c-api.so", "**/libsherpa-onnx-cxx-api.so")
+    if (hasReleaseSigning) {
+        val keystore = rootProject.file(localProperties.getProperty("NATIVE_KEYSTORE_PATH"))
+        check(keystore.isFile) { "Release keystore configured in local.properties was not found" }
+        val localRelease = signingConfigs.create("release") {
+            storeFile = keystore
+            storePassword = localProperties.getProperty("NATIVE_STORE_PASSWORD")
+            keyAlias = localProperties.getProperty("NATIVE_KEY_ALIAS")
+            keyPassword = localProperties.getProperty("NATIVE_KEY_PASSWORD")
         }
+        buildTypes.named("release") { signingConfig = localRelease }
     }
+
+    packaging { jniLibs.useLegacyPackaging = false }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -104,7 +121,7 @@ tasks.matching {
 }.configureEach { dependsOn(prepareSpeechTest) }
 
 dependencies {
-    implementation(files(sherpaAar).builtBy(prepareSpeech))
+    implementation(project(":sherpa-onnx"))
     implementation("androidx.activity:activity-ktx:1.8.1")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.3")
     implementation(libs.androidx.lifecycle.viewmodel.ktx)

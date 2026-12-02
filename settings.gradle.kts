@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "PhotoPhonograph"
-include(":app")
+include(":app", ":sherpa-onnx")

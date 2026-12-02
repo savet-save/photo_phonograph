@@ -1,17 +1,92 @@
 name: Signed Android Release
 
 on:
+  workflow_run:
+    workflows: [Android]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
+env:
+  RELEASE_COMMIT: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+concurrency:
+  group: signed-android-release
+  cancel-in-progress: false
+
 jobs:
-  release:
+  version:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    permissions:
+      actions: read
+      contents: read
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
+          ref: ${{ env.RELEASE_COMMIT }}
+          persist-credentials: false
+      - name: Verify Android CI for a manual release
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          success="$(gh api --method GET "repos/$GH_REPO/actions/workflows/android.yml/runs" \
+            -f branch=main -f event=push -f head_sha="$RELEASE_COMMIT" -f status=success \
+            --jq '.workflow_runs[0].html_url // empty')"
+          if [[ -z "$success" ]]; then
+            echo "Android CI must pass for $RELEASE_COMMIT before release" >&2
+            exit 1
+          fi
+          echo "Verified Android CI at $success"
+      - name: Check for an unpublished app version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' app/build.gradle.kts)"
+          if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo 'Expected versionName in MAJOR.MINOR.PATCH format' >&2
+            exit 1
+          fi
+
+          tag="v$version"
+          published="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+            --jq ".[] | select(.tag_name == \"$tag\" and (.draft | not)) | .id")"
+          if [[ -n "$published" ]]; then
+            echo "$tag is already published"
+          else
+            echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          fi
+
+  release:
+    needs: version
+    if: needs.version.outputs.tag != ''
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ needs.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ env.RELEASE_COMMIT }}
           persist-credentials: false
       - uses: actions/setup-java@v6.3.0
         with:
@@ -51,17 +126,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          shopt -s nullglob
           aab=app/build/outputs/bundle/release/app-release.aab
           tools="$ANDROID_HOME/build-tools/36.0.0"
-          for suffix in armv8 armv7 all; do
-            apks=(app/build/outputs/apk/release/photo-phonograph-v*-"$suffix".apk)
-            if (( ${#apks[@]} != 1 )); then
-              printf 'Expected one %s release APK, found %s\n' "$suffix" "${#apks[@]}" >&2
-              exit 1
-            fi
-            "$tools/apksigner" verify "${apks[0]}"
-            "$tools/zipalign" -c -P 16 4 "${apks[0]}"
+          for suffix in all armv8 armv7; do
+            apk="app/build/outputs/apk/release/photo-phonograph-$RELEASE_TAG-$suffix.apk"
+            test -s "$apk"
+            "$tools/apksigner" verify "$apk"
+            "$tools/zipalign" -c -P 16 4 "$apk"
           done
           verification="$(jarsigner -J-Duser.language=en -J-Duser.country=US -verify "$aab")"
           grep -Fx 'jar verified.' <<< "$verification"
@@ -70,8 +141,44 @@ jobs:
         with:
           name: photo-phonograph-release
           path: |
-            app/build/outputs/apk/release/photo-phonograph-v*-armv8.apk
-            app/build/outputs/apk/release/photo-phonograph-v*-armv7.apk
-            app/build/outputs/apk/release/photo-phonograph-v*-all.apk
+            app/build/outputs/apk/release/photo-phonograph-${{ env.RELEASE_TAG }}-armv8.apk
+            app/build/outputs/apk/release/photo-phonograph-${{ env.RELEASE_TAG }}-armv7.apk
+            app/build/outputs/apk/release/photo-phonograph-${{ env.RELEASE_TAG }}-all.apk
             app/build/outputs/bundle/release/app-release.aab
           if-no-files-found: error
+      - name: Create tag and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag_ref="refs/tags/$RELEASE_TAG"
+          draft="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+            --jq ".[] | select(.tag_name == \"$RELEASE_TAG\") | .draft")"
+          if [[ "$draft" == false ]]; then
+            echo "$RELEASE_TAG is already published"
+            exit 0
+          fi
+
+          tag_exists="$(gh api "repos/$GH_REPO/git/matching-refs/tags/$RELEASE_TAG" \
+            --jq ".[] | select(.ref == \"$tag_ref\") | .ref")"
+          if [[ -z "$tag_exists" ]]; then
+            gh api --method POST "repos/$GH_REPO/git/refs" -f ref="$tag_ref" -f sha="$RELEASE_COMMIT" > /dev/null
+          fi
+          tag_commit="$(gh api "repos/$GH_REPO/commits/tags/$RELEASE_TAG" --jq '.sha')"
+          if [[ "$tag_commit" != "$RELEASE_COMMIT" ]]; then
+            echo "$RELEASE_TAG points to $tag_commit, expected $RELEASE_COMMIT" >&2
+            exit 1
+          fi
+
+          if [[ -z "$draft" ]]; then
+            gh release create "$RELEASE_TAG" --verify-tag --draft --title "$RELEASE_TAG" --generate-notes
+          fi
+          apk_dir=app/build/outputs/apk/release
+          gh release upload "$RELEASE_TAG" --clobber \
+            "$apk_dir/photo-phonograph-$RELEASE_TAG-all.apk" \
+            "$apk_dir/photo-phonograph-$RELEASE_TAG-armv8.apk" \
+            "$apk_dir/photo-phonograph-$RELEASE_TAG-armv7.apk" \
+            app/build/outputs/bundle/release/app-release.aab
+          gh release edit "$RELEASE_TAG" --verify-tag --draft=false

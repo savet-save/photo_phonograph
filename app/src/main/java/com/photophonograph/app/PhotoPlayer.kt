@@ -2,6 +2,7 @@ package com.photophonograph.app
 
 import android.media.AudioAttributes
 import android.media.MediaPlayer
+import android.media.PlaybackParams
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -17,22 +18,68 @@ internal class PhotoPlayer(
     private var snapshot: PhotoLibrary.AudioSnapshot? = null
     private var player: MediaPlayer? = null
     private var autoPlay = false
-    var ready = false
-        private set
+    private var ready = false
+    private var startPosition: Long? = null
+    private var speed = 1f
     val loading get() = !ready && (preparation?.isActive == true || player != null)
     val playing get() = ready && player?.isPlaying == true
-    val position get() = if (ready) player?.currentPosition ?: 0 else 0
+    val position: Long get() = if (ready) player?.currentPosition?.toLong() ?: 0 else startPosition ?: 0
 
     fun toggle(photo: LibraryPhoto) {
         if (loading) return
         val loaded = player
         if (ready && loaded != null) {
-            if (loaded.isPlaying) loaded.pause() else loaded.start()
+            if (loaded.isPlaying) loaded.pause()
+            else {
+                if (position >= loaded.duration) loaded.seekTo(0L, MediaPlayer.SEEK_CLOSEST)
+                startNormally(loaded)
+            }
             refresh()
             return
         }
+        prepare(photo, play = true)
+    }
+
+    fun jump(photo: LibraryPhoto, positionMs: Long, play: Boolean) {
+        val audio = player
+        pause()
+        if (ready && audio != null) {
+            audio.seekTo(positionMs, MediaPlayer.SEEK_CLOSEST)
+            if (play) startNormally(audio)
+            refresh()
+        } else {
+            startPosition = positionMs
+            if (!loading) prepare(photo, play)
+        }
+    }
+
+    fun speedUp(rate: Float): Boolean {
+        val audio = player ?: return false
+        if (!playing) return false
+        return try {
+            setSpeed(audio, rate)
+            true
+        } catch (_: IllegalArgumentException) {
+            false
+        } catch (_: IllegalStateException) {
+            false
+        }
+    }
+
+    private fun setSpeed(audio: MediaPlayer, rate: Float) {
+        audio.playbackParams = PlaybackParams().setSpeed(rate).setPitch(1f)
+            .setAudioFallbackMode(PlaybackParams.AUDIO_FALLBACK_MODE_MUTE)
+        speed = rate
+    }
+
+    private fun startNormally(audio: MediaPlayer) {
+        if (speed != 1f) setSpeed(audio, 1f)
+        audio.start()
+    }
+
+    private fun prepare(photo: LibraryPhoto, play: Boolean) {
         val audioId = photo.audioId ?: return
-        autoPlay = true
+        autoPlay = play
         preparation = scope.launch {
             try {
                 val file = library.openAudio(photo.id, audioId)
@@ -45,13 +92,15 @@ internal class PhotoPlayer(
                 audio.setOnPreparedListener {
                     if (it === player) {
                         ready = true
-                        if (autoPlay) it.start()
+                        startPosition?.let { position -> it.seekTo(position, MediaPlayer.SEEK_CLOSEST) }
+                        startPosition = null
+                        if (autoPlay) startNormally(it)
                         refresh()
                     }
                 }
                 audio.setOnCompletionListener {
                     if (it === player) {
-                        seek(0)
+                        it.seekTo(0L, MediaPlayer.SEEK_CLOSEST)
                         refresh()
                     }
                 }
@@ -69,10 +118,6 @@ internal class PhotoPlayer(
         refresh()
     }
 
-    fun seek(milliseconds: Int) {
-        if (ready) player?.seekTo(milliseconds.toLong(), MediaPlayer.SEEK_CLOSEST)
-    }
-
     fun pause() {
         autoPlay = false
         if (playing) player?.pause()
@@ -85,6 +130,8 @@ internal class PhotoPlayer(
         player?.release()
         player = null
         ready = false
+        startPosition = null
+        speed = 1f
         snapshot?.close()
         snapshot = null
     }

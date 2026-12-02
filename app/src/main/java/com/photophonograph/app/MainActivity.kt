@@ -40,15 +40,17 @@ class MainActivity : AppCompatActivity() {
         model.openSelected(uris)
     }
     private val openDocument = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        uri?.let(model::open)
+        uri?.let { model.open(it) }
     }
     private val jpegDocument = registerForActivityResult(ActivityResultContracts.CreateDocument("image/jpeg"), ::saveDocument)
     private val pngDocument = registerForActivityResult(ActivityResultContracts.CreateDocument("image/png"), ::saveDocument)
     private val camera = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == RESULT_OK) {
-            result.data?.getStringExtra(CameraActivity.PHOTO_PATH)?.let { path ->
+            val data = result.data
+            data?.getStringExtra(CameraActivity.PHOTO_PATH)?.let { path ->
                 val file = File(path)
-                model.open(Uri.fromFile(file), file)
+                val capturedAt = data.getLongExtra(CameraActivity.PHOTO_TAKEN_AT, 0L).takeIf { it > 0 }
+                model.open(Uri.fromFile(file), file, capturedAt)
             }
         }
     }

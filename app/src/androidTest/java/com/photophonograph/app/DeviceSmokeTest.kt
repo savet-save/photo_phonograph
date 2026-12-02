@@ -5,6 +5,7 @@ import android.app.Instrumentation
 import android.content.ClipData
 import android.content.Intent
 import android.content.res.Configuration
+import android.database.sqlite.SQLiteDatabase
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
@@ -21,16 +22,20 @@ import android.os.SystemClock
 import android.system.Os
 import android.system.OsConstants
 import android.util.Log
+import android.view.ContextThemeWrapper
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.TextView
+import android.widget.ScrollView
 import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
+import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.room.Room
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -41,6 +46,7 @@ import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteOrder
 import java.nio.file.Files
+import java.time.Instant
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
@@ -138,13 +144,17 @@ class DeviceSmokeTest {
         val original = (store.import(Uri.fromFile(source), temp.newFolder()) as PhotoStore.Import.Ready).draft
         val export = temp.newFile("sample-export.png")
         val duration = Audio.durationMs(audio)
+        val takenAt = 1_700_000_000_000L
+        val recordedAt = takenAt + 3_600_000
         val draft = original.copy(audio = audio, durationMs = duration, transcript = text,
-            transcriptStatus = TranscriptStatus.RECOGNIZED)
+            transcriptStatus = TranscriptStatus.RECOGNIZED, photoTakenAt = takenAt, recordedAt = recordedAt)
         store.stage(draft, export)
         val reopened = (store.import(Uri.fromFile(export), temp.newFolder()) as PhotoStore.Import.Ready).draft
         assertEquals(text, reopened.transcript)
         assertEquals(duration, reopened.durationMs)
         assertEquals(TranscriptStatus.RECOGNIZED, reopened.transcriptStatus)
+        assertEquals(takenAt, reopened.photoTakenAt)
+        assertEquals(recordedAt, reopened.recordedAt)
         assertArrayEquals(audio.readBytes(), checkNotNull(reopened.audio).readBytes())
         assertArrayEquals(source.readBytes(), reopened.image.readBytes())
 
@@ -165,24 +175,154 @@ class DeviceSmokeTest {
             ActivityScenario.launch<MainActivity>(intent).use { screen ->
                 setCaptions(screen, true)
                 untilDisplayed(screen, text)
+                val playLabel = "播放 " + audioTime(duration)
+                val buttonBounds = Rect()
                 screen.onActivity { activity ->
-                    val play = activity.window.decorView.findText("播放")
-                    assertTrue("Playback button unavailable", play?.isEnabled == true)
-                    play?.performClick()
+                    val play = activity.findViewById<MaterialButton>(R.id.photo_playback)
+                    val pager = activity.findViewById<View>(R.id.photo_pager)
+                    val viewer = (play.parent as View).parent as View
+                    val viewerBounds = Rect().also { assertTrue(viewer.getGlobalVisibleRect(it)) }
+                    val pagerBounds = Rect().also { assertTrue(pager.getGlobalVisibleRect(it)) }
+                    assertTrue(play.isEnabled)
+                    assertEquals(playLabel, play.text.toString())
+                    assertNull((play.parent as FloatingPlayback).progress)
+                    assertTrue(play.getGlobalVisibleRect(buttonBounds))
+                    assertEquals(viewerBounds.exactCenterX(), buttonBounds.exactCenterX(), 2f)
+                    assertTrue("Playback should float inside the photo area", pagerBounds.contains(buttonBounds))
+                    val location = IntArray(2).also(play::getLocationOnScreen)
+                    buttonBounds.offsetTo(location[0], location[1])
                 }
-                untilDisplayed(screen, "暂停")
+                val x = buttonBounds.exactCenterX()
+                val y = buttonBounds.exactCenterY()
+                val down = SystemClock.uptimeMillis()
+                sendTouch(down, MotionEvent.ACTION_DOWN, y, x)
+                sendTouch(down, MotionEvent.ACTION_MOVE, y, x + buttonBounds.width())
+                untilDisplayed(screen, "定位预览", match = { it.startsWith("定位 ") })
                 screen.onActivity { activity ->
-                    assertTrue(activity.window.decorView.findText("录音")?.performClick() == true)
+                    val play = activity.findViewById<MaterialButton>(R.id.photo_playback)
+                    assertNull((play.parent as FloatingPlayback).progress)
+                }
+                sendTouch(down, MotionEvent.ACTION_UP, y, x + buttonBounds.width())
+                untilDisplayed(screen, playLabel)
+                screen.onActivity { activity ->
+                    assertTrue(activity.findViewById<MaterialButton>(R.id.photo_playback).performClick())
+                }
+                untilDisplayed(screen, "暂停", match = { it.startsWith("暂停 ") })
+                screen.onActivity { activity ->
+                    val play = activity.findViewById<MaterialButton>(R.id.photo_playback)
+                    assertTrue("Playback ring should show the seek target", ((play.parent as FloatingPlayback).progress ?: 0f) > 0f)
+                    assertTrue(play.performClick())
+                    assertNull((play.parent as FloatingPlayback).progress)
+                }
+                val verticalOffset = buttonBounds.height() / 2f
+                val forward = SystemClock.uptimeMillis()
+                sendTouch(forward, MotionEvent.ACTION_DOWN, y, x)
+                sendTouch(forward, MotionEvent.ACTION_MOVE, y - verticalOffset, x)
+                untilDisplayed(screen, "快进定位", match = { it.startsWith("定位 ") && it != "定位 00:00" })
+                sendTouch(forward, MotionEvent.ACTION_UP, y - verticalOffset, x)
+                untilDisplayed(screen, playLabel)
+                val rewind = SystemClock.uptimeMillis()
+                sendTouch(rewind, MotionEvent.ACTION_DOWN, y, x)
+                sendTouch(rewind, MotionEvent.ACTION_MOVE, y + verticalOffset, x)
+                untilDisplayed(screen, "定位 00:00")
+                sendTouch(rewind, MotionEvent.ACTION_UP, y + verticalOffset, x)
+                screen.onActivity { activity ->
+                    assertTrue(activity.findViewById<View>(R.id.record_photo).performClick())
                 }
                 clickDialogButton("覆盖现有录音？", "新录音保存成功后会覆盖原录音和字幕。", "取消")
+                untilDisplayed(screen, playLabel)
                 screen.onActivity { activity ->
-                    assertNotNull(activity.window.decorView.findText("录音已保存"))
+                    assertTrue(activity.findViewById<View>(R.id.photo_more).performClick())
                 }
+                clickDialogButton("照片操作", "文件详情", "文件详情")
+                clickDialogButton("文件详情", "录音长度", "关闭")
             }
         } finally {
             if (gallery) app.contentResolver.delete(uri, null, null)
             shared.deleteRecursively()
         }
+    }
+
+    @Test
+    fun floatingControlsKeepThePhotoAreaInBothOrientations() {
+        val app = instrumentation.targetContext
+        instrumentation.runOnMainSync {
+            for (portrait in listOf(true, false)) {
+                val config = Configuration(app.resources.configuration).apply {
+                    orientation = if (portrait) Configuration.ORIENTATION_PORTRAIT else Configuration.ORIENTATION_LANDSCAPE
+                    screenWidthDp = if (portrait) 400 else 800
+                    screenHeightDp = if (portrait) 800 else 400
+                }
+                val context = ContextThemeWrapper(app.createConfigurationContext(config), R.style.AppTheme)
+                val viewer = ViewerView(context)
+                val width = context.dp(config.screenWidthDp)
+                val height = context.dp(config.screenHeightDp)
+                viewer.measure(
+                    View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY),
+                )
+                viewer.layout(0, 0, width, height)
+                fun bounds(view: View) = Rect(0, 0, view.width, view.height).also {
+                    viewer.offsetDescendantRectToMyCoords(view, it)
+                }
+                val photo = bounds(viewer.pager)
+                val play = bounds(viewer.play.button)
+                val record = bounds(viewer.record)
+                val captions = bounds(viewer.captions)
+                assertEquals(height, photo.bottom)
+                assertTrue(photo.contains(play))
+                assertTrue(photo.contains(record))
+                assertEquals(width / 2f, play.exactCenterX(), 2f)
+                assertTrue(record.left > play.right)
+                if (portrait) assertTrue(captions.bottom <= photo.top)
+                else assertTrue(captions.right <= photo.left)
+            }
+        }
+    }
+
+    @Test
+    fun legacyLibraryMigratesAndJpegUsesCameraTimestamp() = runBlocking {
+        val app = instrumentation.targetContext
+        val dbFile = temp.newFile("library-v1.db")
+        SQLiteDatabase.openOrCreateDatabase(dbFile, null).use { db ->
+            db.execSQL("""
+                CREATE TABLE photos (
+                    id TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL, format TEXT NOT NULL,
+                    imageName TEXT NOT NULL, createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL,
+                    audioId TEXT, draftAudioName TEXT, durationMs INTEGER NOT NULL, transcript TEXT NOT NULL,
+                    transcriptStatus TEXT NOT NULL, pendingWork TEXT, warning TEXT
+                )
+            """.trimIndent())
+            db.execSQL("""
+                INSERT INTO photos VALUES ('previous', 'previous.jpg', 'JPEG', 'original.jpg',
+                    1000, 2000, 'aac', NULL, 3000, '已保存的字幕', 'EDITED', NULL, NULL)
+            """.trimIndent())
+            db.version = 1
+        }
+        val db = Room.databaseBuilder(app, LibraryDatabase::class.java, dbFile.absolutePath).build()
+        try {
+            val prior = checkNotNull(db.photos().find("previous"))
+            assertEquals("previous.jpg", prior.name)
+            assertEquals("已保存的字幕", prior.transcript)
+            assertEquals("aac", prior.audioId)
+            assertNull(prior.photoTakenAt)
+            assertNull(prior.recordedAt)
+        } finally {
+            db.close()
+        }
+
+        val jpeg = temp.newFile("camera.jpg")
+        val bitmap = Bitmap.createBitmap(32, 24, Bitmap.Config.ARGB_8888)
+        jpeg.outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it)) }
+        bitmap.recycle()
+        ExifInterface(jpeg).apply {
+            setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, "2024:01:02 03:04:05")
+            setAttribute(ExifInterface.TAG_OFFSET_TIME_ORIGINAL, "+08:00")
+            saveAttributes()
+        }
+        val result = PhotoStore(app).import(Uri.fromFile(jpeg), temp.newFolder()) as PhotoStore.Import.Ready
+        assertEquals(Instant.parse("2024-01-01T19:04:05Z").toEpochMilli(), result.draft.photoTakenAt)
+        assertNull(result.draft.recordedAt)
     }
 
     @Test
@@ -199,7 +339,9 @@ class DeviceSmokeTest {
         val first = library.add(draft)
         var second: LibraryPhoto? = null
         try {
-            val saved = library.saveRecording(first.id, audio, Audio.durationMs(audio))
+            val recordedAt = System.currentTimeMillis()
+            val saved = library.saveRecording(first.id, audio, Audio.durationMs(audio), recordedAt)
+            assertEquals(recordedAt, saved.recordedAt)
             assertEquals(TranscriptStatus.PENDING, saved.transcriptStatus)
             assertNotNull(saved.pendingWork)
             assertTrue(saved.hasAudio)
@@ -302,11 +444,11 @@ class DeviceSmokeTest {
         try {
             ActivityScenario.launch<MainActivity>(Intent(app, MainActivity::class.java)).use { screen ->
                 screen.onActivity { it.selectPhotos() }
-                untilDisplayed(screen, first.name)
                 untilDisplayed(screen, "1 / 2", match = { it.startsWith("1 / ") })
+                photoViewport(screen, first.name)
                 screen.onActivity { it.findViewById<View>(R.id.next_photo).performClick() }
-                untilDisplayed(screen, second.name)
                 untilDisplayed(screen, "2 / 2", match = { it.startsWith("2 / ") })
+                photoViewport(screen, second.name)
             }
             val imported = app.library.photos.first().filter { it.name.startsWith(prefix) }
             assertEquals(setOf(first.name, second.name), imported.map { it.name }.toSet())
@@ -357,7 +499,6 @@ class DeviceSmokeTest {
                 assertEquals(fitted.scale, reduced.scale, 0.01f)
                 assertEquals(fitted.left, reduced.left, 0.1f)
                 drag(fitted.area, from = 0.28f, to = -0.32f)
-                untilDisplayed(screen, other.name)
                 assertEquals(fitted.scale, photoViewport(screen, other.name).scale, 0.01f)
             }
         } finally {
@@ -388,6 +529,8 @@ class DeviceSmokeTest {
                 untilDisplayed(screen, "版本", match = { it.startsWith("版本 ") })
                 untilDisplayed(screen, "离线转写模型")
                 screen.onActivity { activity ->
+                    val body = activity.findViewById<TextView>(R.id.about_version).parent as View
+                    (body.parent as ScrollView).scrollTo(0, body.height)
                     assertTrue(activity.window.decorView.findText("查看模型来源与许可证")?.performClick() == true)
                 }
                 clickDialogButton("模型来源与许可证", "Version 2.0, January 2004", "关闭")
@@ -398,9 +541,14 @@ class DeviceSmokeTest {
                     val confirmation = activity.findViewById<MaterialSwitch>(R.id.confirm_overwrite)
                     assertTrue(confirmation.isChecked)
                     confirmation.performClick()
+                    val speed = activity.findViewById<MaterialButton>(R.id.playback_seek_speed)
+                    assertTrue(speed.text.toString().endsWith("2x"))
+                    assertTrue(speed.performClick())
                 }
+                clickDialogButton("快进／快退速度", "1.5x", "3x")
                 screen.recreate()
                 untilDisplayed(screen, "重录前确认覆盖")
+                untilDisplayed(screen, "快进／快退速度 · 3x")
                 untilDisplayed(screen, "可清理缓存（大写单位）", match = {
                     it.startsWith("可清理缓存 · ") && it.substringAfter(" · ").none(Char::isLowerCase)
                 })
@@ -408,6 +556,10 @@ class DeviceSmokeTest {
                     val confirmation = activity.findViewById<MaterialSwitch>(R.id.confirm_overwrite)
                     assertFalse(confirmation.isChecked)
                     confirmation.performClick()
+                    assertTrue(activity.findViewById<View>(R.id.playback_seek_speed).performClick())
+                }
+                clickDialogButton("快进／快退速度", "4x", "2x")
+                screen.onActivity { activity ->
                     assertTrue(activity.findViewById<View>(R.id.clear_cache).performClick())
                 }
                 untilDisplayed(screen, "已清理（大写单位）", match = {
@@ -457,6 +609,10 @@ class DeviceSmokeTest {
             ActivityScenario.launch<MainActivity>(Intent(app, MainActivity::class.java)).use { screen ->
                 screen.onActivity { ViewModelProvider(it, factory)[ReleaseUpdateViewModel::class.java] }
                 openAlbumMenuItem(screen, "关于", R.id.aboutFragment)
+                screen.onActivity { activity ->
+                    val body = activity.findViewById<TextView>(R.id.about_version).parent as View
+                    (body.parent as ScrollView).scrollTo(0, body.height)
+                }
                 untilDisplayed(screen, "GitHub 项目主页")
                 screen.onActivity { activity ->
                     assertTrue(activity.window.decorView.findText("GitHub 项目主页")?.performClick() == true)
@@ -465,6 +621,7 @@ class DeviceSmokeTest {
                     withTimeout(5_000) { openedPages.receive() }.toString())
                 screen.onActivity { activity ->
                     val version = activity.findViewById<TextView>(R.id.about_version)
+                    ((version.parent as View).parent as ScrollView).scrollTo(0, 0)
                     assertNull(version.compoundDrawablesRelative[2])
                     assertTrue(version.performClick())
                 }

@@ -23,6 +23,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 internal class PhotoLibrary(private val context: Context, private val dao: LibraryDao, private val cache: PhotoCache) {
+    data class Details(val photo: LibraryPhoto, val fileBytes: Long, val photoTakenAt: Long?)
+
     internal class AudioSnapshot(val file: File, private val workspace: File, private val cache: PhotoCache) : Closeable {
         override fun close() { cache.discard(workspace) }
     }
@@ -45,6 +47,7 @@ internal class PhotoLibrary(private val context: Context, private val dao: Libra
             draftAudioName = audioId?.let { "audio-" + it + ".m4a" },
             durationMs = draft.durationMs, transcript = draft.transcript, transcriptStatus = draft.transcriptStatus,
             pendingWork = audioId?.let { newId() }, warning = draft.warning,
+            photoTakenAt = draft.photoTakenAt, recordedAt = draft.recordedAt,
         )
         val directory = directory(id)
         check(directory.mkdirs())
@@ -59,7 +62,7 @@ internal class PhotoLibrary(private val context: Context, private val dao: Libra
         entry
     }.also(::enqueue)
 
-    suspend fun saveRecording(id: String, audio: File, durationMs: Long): LibraryPhoto = onDisk {
+    suspend fun saveRecording(id: String, audio: File, durationMs: Long, recordedAt: Long): LibraryPhoto = onDisk {
         val old = find(id)
         val audioId = newId()
         val name = "audio-" + audioId + ".m4a"
@@ -68,7 +71,7 @@ internal class PhotoLibrary(private val context: Context, private val dao: Libra
         val entry = old.copy(
             audioId = audioId, draftAudioName = name, durationMs = durationMs,
             transcript = "", transcriptStatus = TranscriptStatus.PENDING, pendingWork = newId(),
-            warning = null, updatedAt = System.currentTimeMillis(),
+            warning = null, updatedAt = System.currentTimeMillis(), recordedAt = recordedAt,
         )
         dao.update(entry)
         old.draftAudioName?.let { File(directory(id), it).delete() }
@@ -103,6 +106,13 @@ internal class PhotoLibrary(private val context: Context, private val dao: Libra
             dao.delete(id)
             directory(id).deleteRecursively()
         }
+    }
+
+    suspend fun details(id: String): Details = onDisk {
+        val photo = find(id)
+        val file = image(photo)
+        if (!file.isFile) throw IOException("无法读取照片详情")
+        Details(photo, file.length(), photo.photoTakenAt ?: store.photoTakenAt(file))
     }
 
     suspend fun preview(id: String, maxSide: Int): Bitmap = withContext(Dispatchers.IO) {
@@ -246,6 +256,7 @@ internal class PhotoLibrary(private val context: Context, private val dao: Libra
     private inner class PhotoParts(val photo: LibraryPhoto, val original: File, val audio: File) {
         fun stage(output: File) = store.stage(
             original, audio, photo.transcript, photo.transcriptStatus, photo.durationMs, output,
+            photo.photoTakenAt, photo.recordedAt,
         )
     }
 

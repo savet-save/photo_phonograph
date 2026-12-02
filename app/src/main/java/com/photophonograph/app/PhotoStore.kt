@@ -8,12 +8,17 @@ import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import androidx.exifinterface.media.ExifInterface
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
+import java.time.DateTimeException
 import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
+import java.time.format.ResolverStyle
 
 internal enum class TranscriptStatus { PENDING, RECOGNIZED, EDITED, FAILED }
 
@@ -28,6 +33,8 @@ internal data class PhotoDraft(
     val transcript: String = "",
     val transcriptStatus: TranscriptStatus = TranscriptStatus.PENDING,
     val warning: String? = null,
+    val photoTakenAt: Long? = null,
+    val recordedAt: Long? = null,
 ) {
     fun exportName() = "${name.substringBeforeLast('.', name)}-留声.${format.extension}"
 }
@@ -70,6 +77,7 @@ internal class PhotoStore(private val context: Context) {
                 if (!photo.compress(compression, 95, it)) throw IOException("无法生成静态照片")
             }
             val draft = draftFrom(pending.directory, PhotoContainer.Opened(image, pending.format, null), pending.name)
+                .copy(photoTakenAt = photoTakenAt(pending.image))
             pending.image.delete()
             return draft
         } finally {
@@ -78,7 +86,8 @@ internal class PhotoStore(private val context: Context) {
     }
 
     private fun draftFrom(directory: File, opened: PhotoContainer.Opened, name: String): PhotoDraft {
-        val draft = PhotoDraft(directory, opened.image, opened.format, decode(opened.image, 1600), name, warning = opened.warning)
+        val draft = PhotoDraft(directory, opened.image, opened.format, decode(opened.image, 1600), name,
+            warning = opened.warning, photoTakenAt = photoTakenAt(opened.image))
         val payload = opened.payload ?: return draft
         val duration = try {
             Audio.durationMs(payload.audio)
@@ -87,10 +96,14 @@ internal class PhotoStore(private val context: Context) {
             return draft.copy(warning = "录音无法播放，已打开原图")
         }
         return try {
+            val manifest = JSONObject(payload.manifest.toString(Charsets.UTF_8))
             val transcript = JSONObject(payload.transcript.toString(Charsets.UTF_8)).getString("text")
-            val state = JSONObject(payload.manifest.toString(Charsets.UTF_8)).getString("transcriptStatus")
+            val state = manifest.getString("transcriptStatus")
             val status = TranscriptStatus.entries.firstOrNull { it.name.lowercase() == state } ?: TranscriptStatus.PENDING
-            draft.copy(audio = payload.audio, durationMs = duration, transcript = transcript, transcriptStatus = status)
+            draft.copy(audio = payload.audio, durationMs = duration, transcript = transcript, transcriptStatus = status,
+                photoTakenAt = manifest.optLong("photoTakenAt", Long.MIN_VALUE).takeUnless { it == Long.MIN_VALUE }
+                    ?: draft.photoTakenAt,
+                recordedAt = manifest.optLong("recordedAt", 0L).takeIf { it > 0 })
         } catch (_: org.json.JSONException) {
             draft.copy(audio = payload.audio, durationMs = duration, warning = "字幕无法读取，录音仍可播放")
         }
@@ -98,7 +111,7 @@ internal class PhotoStore(private val context: Context) {
 
     fun stage(draft: PhotoDraft, destination: File) = stage(
         draft.image, draft.audio ?: throw IOException("请先录音"), draft.transcript,
-        draft.transcriptStatus, draft.durationMs, destination,
+        draft.transcriptStatus, draft.durationMs, destination, draft.photoTakenAt, draft.recordedAt,
     )
 
     fun stage(
@@ -108,6 +121,8 @@ internal class PhotoStore(private val context: Context) {
         status: TranscriptStatus,
         durationMs: Long,
         destination: File,
+        photoTakenAt: Long?,
+        recordedAt: Long?,
     ) {
         val transcript = JSONObject()
             .put("text", text)
@@ -116,6 +131,8 @@ internal class PhotoStore(private val context: Context) {
         val manifest = JSONObject()
             .put("durationMs", durationMs)
             .put("transcriptStatus", status.name.lowercase())
+            .put("photoTakenAt", photoTakenAt)
+            .put("recordedAt", recordedAt)
         PhotoContainer.write(
             image,
             PhotoContainer.Payload(audio, transcript.toString().toByteArray(), manifest.toString().toByteArray()),
@@ -168,6 +185,23 @@ internal class PhotoStore(private val context: Context) {
             decoder.setOnPartialImageListener { false }
         }
 
+    fun photoTakenAt(image: File): Long? {
+        return try {
+            val exif = ExifInterface(image)
+            val original = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)?.trim() ?: return null
+            val local = LocalDateTime.parse(
+                original.take(10).replace('-', ':') + original.drop(10), exifDateFormat,
+            )
+            val offset = exif.getAttribute(ExifInterface.TAG_OFFSET_TIME_ORIGINAL)
+                ?.let { runCatching { ZoneOffset.of(it) }.getOrNull() } ?: ZoneId.systemDefault()
+            local.atZone(offset).toInstant().toEpochMilli()
+        } catch (_: IOException) {
+            null
+        } catch (_: DateTimeException) {
+            null
+        }
+    }
+
     private fun displayName(uri: Uri): String? {
         if (uri.scheme == "file") return uri.lastPathSegment
         return runCatching {
@@ -179,6 +213,9 @@ internal class PhotoStore(private val context: Context) {
     }
 
     companion object {
+        private val exifDateFormat = DateTimeFormatter.ofPattern("uuuu:MM:dd HH:mm:ss")
+            .withResolverStyle(ResolverStyle.STRICT)
+
         fun newPhotoName(): String =
             "照片-${LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))}.jpg"
     }

@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.text.format.Formatter
 import android.view.View
 import android.widget.ImageButton
 import android.widget.LinearLayout
@@ -26,6 +27,8 @@ internal val accentContainer = Color.rgb(220, 234, 227)
 internal val viewerColor = Color.rgb(21, 28, 26)
 
 internal fun Context.dp(value: Int) = (value * resources.displayMetrics.density + 0.5f).toInt()
+
+internal fun Context.formatFileBytes(bytes: Long) = Formatter.formatFileSize(this, bytes).uppercase()
 
 internal fun Context.rounded(color: Int, radius: Int) = GradientDrawable().apply {
     setColor(color)

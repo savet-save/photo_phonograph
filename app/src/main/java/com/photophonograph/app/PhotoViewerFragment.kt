@@ -7,15 +7,12 @@ import android.graphics.Color
 import android.os.Bundle
 import android.os.SystemClock
 import android.text.InputFilter
-import android.text.TextUtils
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.SeekBar
 import androidx.core.view.ViewCompat
 import androidx.core.view.isVisible
 import androidx.fragment.app.Fragment
@@ -26,17 +23,20 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.fragment.findNavController
 import androidx.viewpager2.widget.ViewPager2
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
-import com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
+import com.google.android.material.floatingactionbutton.FloatingActionButton
 import com.google.android.material.textfield.TextInputEditText
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
+import java.text.DateFormat
+import java.util.Date
 
 class PhotoViewerFragment : Fragment() {
     private val model: EditorViewModel by activityViewModels()
     private var selectedId: String? = null
     private var selected: LibraryPhoto? = null
     private var player: PhotoPlayer? = null
-    private var seeking = false
+    private var playbackDrag: PlaybackDrag? = null
     private var pageCallback: ViewPager2.OnPageChangeCallback? = null
 
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, state: Bundle?): View =
@@ -52,7 +52,11 @@ class PhotoViewerFragment : Fragment() {
         val importedIds = importOrder.toHashSet()
         selectedId = savedInstanceState?.getString(PHOTO_ID) ?: requireArguments().getString(PHOTO_ID)
         selected = null
-        player = PhotoPlayer(model.library, scope, ::render, { model.message("录音无法播放") })
+        player = PhotoPlayer(model.library, scope, ::render, {
+            playbackDrag = null
+            render()
+            model.message("录音无法播放")
+        })
         var updatingPages = false
         var order = emptyList<String>()
 
@@ -83,20 +87,15 @@ class PhotoViewerFragment : Fragment() {
                     .show()
             } else beginRecording(host, photo.id)
         }
-        ui.play.setOnClickListener { selected?.let { player?.toggle(it) } }
-        ui.seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(bar: SeekBar, progress: Int, fromUser: Boolean) {
-                if (fromUser) {
-                    if (!seeking) player?.seek(progress)
-                    updateTime(ui)
-                }
-            }
-            override fun onStartTrackingTouch(bar: SeekBar) { seeking = true }
-            override fun onStopTrackingTouch(bar: SeekBar) {
-                seeking = false
-                player?.seek(bar.progress)
-            }
-        })
+        ui.play.button.setOnClickListener { selected?.let { player?.toggle(it) } }
+        ui.play.setDragListener(
+            onStart = { startPlaybackDrag(it, ui.width / 2f) },
+            onMove = { distance ->
+                playbackDrag?.distance = distance
+                updateTime(ui)
+            },
+            onEnd = { finishPlaybackDrag(it) },
+        )
 
         scope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -132,7 +131,7 @@ class PhotoViewerFragment : Fragment() {
                 } }
                 launch { while (true) {
                     updateTime(ui)
-                    delay(250)
+                    delay(100)
                 } }
             }
         }
@@ -142,7 +141,7 @@ class PhotoViewerFragment : Fragment() {
     private fun select(photo: LibraryPhoto?) {
         if (selected?.id != photo?.id || selected?.audioId != photo?.audioId) {
             player?.release()
-            seeking = false
+            playbackDrag = null
         }
         selected = photo
         if (photo != null) selectedId = photo.id
@@ -150,6 +149,7 @@ class PhotoViewerFragment : Fragment() {
     }
 
     private fun beginRecording(host: MainActivity, id: String) {
+        playbackDrag = null
         player?.release()
         render()
         host.requestRecording(id)
@@ -157,6 +157,7 @@ class PhotoViewerFragment : Fragment() {
 
     private fun showPhotoActions(photo: LibraryPhoto, host: MainActivity) {
         val actions = buildList {
+            add("文件详情" to { showFileDetails(photo.id) })
             add("编辑字幕" to { editCaption(photo) })
             if (photo.hasAudio) {
                 add("重新转写" to { model.retryTranscription(photo.id) })
@@ -165,6 +166,42 @@ class PhotoViewerFragment : Fragment() {
             add("从相册移除" to { confirmRemoval(photo) })
         }
         requireContext().showActions("照片操作", actions)
+    }
+
+    private fun showFileDetails(id: String) {
+        viewLifecycleOwner.lifecycleScope.launch {
+            val details = try {
+                model.library.details(id)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                model.message("无法读取文件详情")
+                return@launch
+            }
+            val context = requireContext()
+            val photo = details.photo
+            val dateFormat = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.MEDIUM)
+            fun date(value: Long?) = value?.let { dateFormat.format(Date(it)) } ?: "未知"
+            val fields = buildList {
+                add("文件名\n" + photo.name)
+                add("文件大小\n" + context.formatFileBytes(details.fileBytes))
+                add("录音长度\n" + if (photo.hasAudio) audioTime(photo.durationMs) else "未录音")
+                add("录音时间\n" + if (photo.hasAudio) date(photo.recordedAt) else "未录音")
+                add("照片拍摄时间\n" + date(details.photoTakenAt))
+                add("导入时间\n" + date(photo.createdAt))
+                when (photo.transcriptStatus) {
+                    TranscriptStatus.PENDING -> add("字幕\n等待或正在转写")
+                    TranscriptStatus.FAILED -> add("字幕\n未识别字幕")
+                    else -> Unit
+                }
+                photo.warning?.let { add(it) }
+            }
+            MaterialAlertDialogBuilder(context)
+                .setTitle("文件详情")
+                .setMessage(fields.joinToString("\n\n"))
+                .setPositiveButton("关闭", null)
+                .show()
+        }
     }
 
     private fun editCaption(photo: LibraryPhoto) {
@@ -218,24 +255,13 @@ class PhotoViewerFragment : Fragment() {
         ui.pager.isUserInputEnabled = !capturing
         ui.more.isEnabled = photo != null && !active
         updateCaptionButton(ui)
-        ui.title.text = photo?.name.orEmpty()
-        ui.status.text = when {
-            capturing -> "录音中"
-            active -> "正在保存录音"
-            photo?.hasAudio != true -> photo?.warning ?: "未录音"
-            photo.transcriptStatus == TranscriptStatus.PENDING -> "录音已保存 · 等待或正在转写"
-            photo.transcriptStatus == TranscriptStatus.FAILED -> "录音已保存 · 未识别字幕"
-            else -> "录音已保存"
-        }
+        ui.record.isVisible = photo != null
         ui.record.isEnabled = photo != null && (recording == null || capturing)
-        ui.record.text = if (capturing) "停止录音" else "录音"
-        ui.record.setIconResource(if (capturing) R.drawable.ic_stop else R.drawable.ic_mic)
+        ui.record.contentDescription = if (capturing) "停止录音" else "录音"
+        ui.record.setImageResource(if (capturing) R.drawable.ic_stop else R.drawable.ic_mic)
         ui.record.backgroundTintList = ColorStateList.valueOf(if (capturing) 0xFFAD392A.toInt() else accentColor)
         ui.play.isVisible = photo?.hasAudio == true && !capturing
-        ui.play.isEnabled = !active && player?.loading != true
-        ui.seek.isVisible = ui.play.isVisible
-        ui.seek.max = (photo?.durationMs ?: 0).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-        ui.seek.isEnabled = !active && player?.ready == true
+        ui.play.button.isEnabled = !active && player?.loading != true
         updateTime(ui)
     }
 
@@ -253,19 +279,66 @@ class PhotoViewerFragment : Fragment() {
         })
     }
 
-    private fun updateTime(ui: ViewerView) {
-        val since = model.recordingState.value?.takeIf { it.photoId == selected?.id }?.since
-        val now = player?.position ?: 0
-        if (!seeking && ui.seek.progress != now) ui.seek.progress = now
-        ui.time.isVisible = since != null || selected?.hasAudio == true
-        ui.time.text = if (since != null) audioTime(SystemClock.elapsedRealtime() - since)
-            else audioTime((if (seeking) ui.seek.progress else now).toLong()) + " / " +
-                audioTime(selected?.durationMs ?: 0)
-        ui.play.text = when {
-            player?.playing == true -> "暂停"
-            player?.loading == true -> "加载中"
-            else -> "播放"
+    private fun startPlaybackDrag(direction: PlaybackDirection, horizontalSpan: Float) {
+        val audio = player ?: return
+        val photo = selected ?: return
+        if (!photo.hasAudio || audio.loading || photo.durationMs <= 0) return
+        val rate = model.seekSpeed
+        val drag = PlaybackDrag(direction, audio.position.coerceIn(0, photo.durationMs), audio.playing, photo.durationMs,
+            SystemClock.elapsedRealtime(), rate, horizontalSpan.coerceAtLeast(1f))
+        playbackDrag = drag
+        when (direction) {
+            PlaybackDirection.FORWARD -> {
+                drag.accelerating = audio.speedUp(rate)
+                if (!drag.accelerating) audio.pause()
+            }
+            PlaybackDirection.REWIND -> audio.pause()
+            PlaybackDirection.HORIZONTAL -> Unit
         }
+    }
+
+    private fun dragPosition(drag: PlaybackDrag, duration: Long, now: Long): Long = when {
+        !drag.accelerating -> drag.preview(now)
+        player?.playing == true -> player?.position?.coerceIn(drag.startPosition, duration) ?: drag.startPosition
+        else -> duration
+    }
+
+    private fun finishPlaybackDrag(commit: Boolean, allowResume: Boolean = true) {
+        val drag = playbackDrag ?: return
+        val photo = selected ?: return
+        val audio = player ?: return
+        playbackDrag = null
+        if (!commit && drag.direction == PlaybackDirection.HORIZONTAL) {
+            render()
+            return
+        }
+        val target = if (commit) dragPosition(drag, photo.durationMs, SystemClock.elapsedRealtime())
+            else drag.startPosition
+        val resume = allowResume && drag.wasPlaying && target < photo.durationMs
+        audio.jump(photo, target, resume)
+    }
+
+    private fun updateTime(ui: ViewerView) {
+        val now = SystemClock.elapsedRealtime()
+        val recording = model.recordingState.value?.takeIf { it.photoId == selected?.id }
+        ui.recordingTime.isVisible = recording != null
+        if (recording != null) ui.recordingTime.text = recording.since?.let { audioTime(now - it) } ?: "保存中…"
+        if (!ui.play.isVisible) {
+            ui.play.progress = null
+            return
+        }
+        val duration = selected?.durationMs ?: 0
+        val drag = playbackDrag
+        val position = drag?.let { dragPosition(it, duration, now) } ?: player?.position ?: 0
+        val playing = player?.playing == true
+        val label = when {
+            playing -> "暂停 " + audioTime(position)
+            drag != null -> "定位 " + audioTime(position)
+            player?.loading == true -> "加载中…"
+            else -> "播放 " + audioTime(duration)
+        }
+        if (ui.play.button.text != label) ui.play.button.text = label
+        ui.play.progress = if (playing && duration > 0) (position.toFloat() / duration).coerceIn(0f, 1f) else null
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -274,6 +347,7 @@ class PhotoViewerFragment : Fragment() {
     }
 
     override fun onPause() {
+        finishPlaybackDrag(commit = false, allowResume = false)
         player?.pause()
         model.stopRecording()
         super.onPause()
@@ -284,6 +358,7 @@ class PhotoViewerFragment : Fragment() {
         pageCallback?.let { ui?.pager?.unregisterOnPageChangeCallback(it) }
         ui?.pager?.adapter = null
         pageCallback = null
+        playbackDrag = null
         player?.release()
         player = null
         super.onDestroyView()
@@ -295,7 +370,7 @@ class PhotoViewerFragment : Fragment() {
     }
 }
 
-private class ViewerView(context: Context) : LinearLayout(context) {
+internal class ViewerView(context: Context) : FrameLayout(context) {
     private val target = context.dp(48)
     private val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     val pager = ViewPager2(context).apply {
@@ -310,7 +385,9 @@ private class ViewerView(context: Context) : LinearLayout(context) {
     val next = context.iconButton(R.drawable.ic_next, "下一张照片", inkColor, Color.TRANSPARENT) {}.apply {
         id = R.id.next_photo
     }
-    val more = context.iconButton(R.drawable.ic_more, "照片操作", inkColor, Color.TRANSPARENT) {}
+    val more = context.iconButton(R.drawable.ic_more, "更多照片操作", inkColor, Color.TRANSPARENT) {}.apply {
+        id = R.id.photo_more
+    }
     val captions = context.actionButton("字幕") {}.apply {
         id = R.id.caption_toggle
         isCheckable = true
@@ -320,104 +397,72 @@ private class ViewerView(context: Context) : LinearLayout(context) {
         )
     }
     val position = context.label("", 13f, mutedColor).apply { gravity = Gravity.CENTER }
-    val title = context.label("", 14f, bold = true).apply {
-        maxLines = 1
-        ellipsize = TextUtils.TruncateAt.END
-    }
-    val status = context.label("", 12f, mutedColor).apply {
+    val recordingTime = context.label("", 12f, Color.WHITE).apply {
+        background = context.rounded(0xD9212F2A.toInt(), 16)
+        setPadding(context.dp(10), context.dp(5), context.dp(10), context.dp(5))
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
     }
-    val seek = SeekBar(context).apply {
-        contentDescription = "播放进度"
-        progressTintList = ColorStateList.valueOf(accentColor)
-        thumbTintList = ColorStateList.valueOf(accentColor)
+    val record = FloatingActionButton(context).apply {
+        id = R.id.record_photo
+        imageTintList = ColorStateList.valueOf(Color.WHITE)
+        size = FloatingActionButton.SIZE_NORMAL
     }
-    val time = context.label("", 12f, mutedColor).apply {
-        gravity = Gravity.CENTER_VERTICAL or Gravity.END
-        setTypeface(android.graphics.Typeface.MONOSPACE)
-    }
-    val record = ExtendedFloatingActionButton(context).apply {
-        setTextColor(Color.WHITE)
-        setIconTint(ColorStateList.valueOf(Color.WHITE))
-    }
-    val play = context.actionButton("播放") {}
+    val play = FloatingPlayback(context)
 
     init {
         setBackgroundColor(paperColor)
-        if (landscape) {
-            orientation = HORIZONTAL
-            val paneWidth = (resources.configuration.screenWidthDp / 3).coerceIn(214, 288)
-            val controls = LinearLayout(context).apply {
-                orientation = VERTICAL
-                addView(toolbar(), LayoutParams(-1, -2))
-                addView(ScrollView(context).apply {
-                    addView(metadata(paneWidth), FrameLayout.LayoutParams(-1, -2))
-                }, LayoutParams(-1, 0, 1f))
+        addView(LinearLayout(context).apply {
+            if (landscape) {
+                orientation = LinearLayout.HORIZONTAL
+                addView(sideControls(), LinearLayout.LayoutParams(context.dp(144), -1))
+                addView(pager, LinearLayout.LayoutParams(0, -1, 1f))
+            } else {
+                orientation = LinearLayout.VERTICAL
+                addView(toolbar(), LinearLayout.LayoutParams(-1, -2))
+                addView(pager, LinearLayout.LayoutParams(-1, 0, 1f))
             }
-            addView(controls, LayoutParams(context.dp(paneWidth), -1))
-            addView(pager, LayoutParams(0, -1, 1f))
-        } else {
-            orientation = VERTICAL
-            addView(toolbar(), LayoutParams(-1, -2))
-            addView(pager, LayoutParams(-1, 0, 1f))
-            addView(metadata(), LayoutParams(-1, -2))
-        }
+        }, LayoutParams(-1, -1))
+        addView(play, LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+            bottomMargin = context.dp(12)
+        })
+        addView(record, LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply {
+            bottomMargin = context.dp(16)
+            marginEnd = context.dp(16)
+        })
+        addView(recordingTime, LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply {
+            bottomMargin = context.dp(82)
+            marginEnd = context.dp(16)
+        })
     }
 
     private fun toolbar() = LinearLayout(context).apply {
         gravity = Gravity.CENTER_VERTICAL
         setPadding(context.dp(4), context.dp(3), context.dp(4), context.dp(3))
-        addView(back, LayoutParams(target, target))
-        addView(View(context), LayoutParams(0, 1, 1f))
-        if (!landscape) {
-            addView(pagination(), LayoutParams(-2, -2))
-            addView(View(context), LayoutParams(0, 1, 1f))
-        }
-        addView(captions, LayoutParams(-2, target))
-        addView(more, LayoutParams(target, target))
+        addView(back, LinearLayout.LayoutParams(target, target))
+        addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
+        addView(pagination(), LinearLayout.LayoutParams(-2, -2))
+        addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
+        addView(captions, LinearLayout.LayoutParams(-2, target))
+        addView(more, LinearLayout.LayoutParams(target, target))
+    }
+
+    private fun sideControls() = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER_HORIZONTAL
+        setPadding(0, context.dp(4), 0, 0)
+        addView(LinearLayout(context).apply {
+            gravity = Gravity.CENTER
+            addView(back, LinearLayout.LayoutParams(target, target))
+            addView(more, LinearLayout.LayoutParams(target, target))
+        }, LinearLayout.LayoutParams(-1, target))
+        addView(captions, LinearLayout.LayoutParams(-2, target))
+        addView(pagination(), LinearLayout.LayoutParams(-1, target))
     }
 
     private fun pagination() = LinearLayout(context).apply {
         gravity = Gravity.CENTER
-        addView(previous, LayoutParams(target, target))
-        addView(position, LayoutParams(-2, -2))
-        addView(next, LayoutParams(target, target))
-    }
-
-    private fun metadata(paneWidth: Int = 0): LinearLayout = LinearLayout(context).apply {
-        orientation = VERTICAL
-        setPadding(context.dp(16), context.dp(9), context.dp(16), context.dp(9))
-        if (landscape) title.maxLines = 2
-        addView(title)
-        addView(status)
-        if (landscape) {
-            addView(pagination(), LayoutParams(-1, -2).apply { topMargin = context.dp(8) })
-        }
-        val progress = LinearLayout(context).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            if (landscape) {
-                orientation = VERTICAL
-                addView(seek, LayoutParams(-1, context.dp(32)))
-                addView(time, LayoutParams(-1, -2))
-            } else {
-                addView(seek, LayoutParams(0, context.dp(32), 1f))
-                addView(time, LayoutParams(-2, -2))
-            }
-        }
-        addView(progress, LayoutParams(-1, -2))
-        addView(playbackActions(paneWidth), LayoutParams(-1, -2).apply { topMargin = context.dp(8) })
-    }
-
-    private fun playbackActions(paneWidth: Int) = LinearLayout(context).apply {
-        gravity = Gravity.CENTER_VERTICAL
-        if (landscape && (paneWidth < 248 || resources.configuration.fontScale > 1.2f)) {
-            orientation = VERTICAL
-            addView(play, LayoutParams(-1, target).apply { bottomMargin = context.dp(8) })
-            addView(record, LayoutParams(-1, -2))
-        } else {
-            addView(play, LayoutParams(-2, target))
-            addView(View(context), LayoutParams(0, 1, 1f))
-            addView(record, LayoutParams(-2, -2))
-        }
+        addView(previous, LinearLayout.LayoutParams(target, target))
+        addView(position, LinearLayout.LayoutParams(-2, -2))
+        addView(next, LinearLayout.LayoutParams(target, target))
     }
 }

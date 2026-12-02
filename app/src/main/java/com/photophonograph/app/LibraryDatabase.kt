@@ -1,6 +1,7 @@
 package com.photophonograph.app
 
 import androidx.room.Dao
+import androidx.room.AutoMigration
 import androidx.room.Database
 import androidx.room.Entity
 import androidx.room.Insert
@@ -25,6 +26,8 @@ internal data class LibraryPhoto(
     val transcriptStatus: TranscriptStatus = TranscriptStatus.PENDING,
     val pendingWork: String? = null,
     val warning: String? = null,
+    val photoTakenAt: Long? = null,
+    val recordedAt: Long? = null,
 ) {
     val hasAudio get() = audioId != null
     fun exportName() = name.substringBeforeLast('.', name) + "-留声." + format.extension
@@ -51,7 +54,8 @@ internal interface LibraryDao {
     suspend fun delete(id: String)
 }
 
-@Database(entities = [LibraryPhoto::class], version = 1, exportSchema = true)
+@Database(entities = [LibraryPhoto::class], version = 2, exportSchema = true,
+    autoMigrations = [AutoMigration(from = 1, to = 2)])
 internal abstract class LibraryDatabase : RoomDatabase() {
     abstract fun photos(): LibraryDao
 }

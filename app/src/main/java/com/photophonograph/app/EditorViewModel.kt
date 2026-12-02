@@ -33,7 +33,9 @@ internal class EditorViewModel(application: Application) : AndroidViewModel(appl
         data class Share(val file: File, val mime: String) : Event
     }
 
-    private data class ActiveRecording(val id: String, val workspace: File, val recording: MicrophoneRecording)
+    private data class ActiveRecording(
+        val id: String, val workspace: File, val recording: MicrophoneRecording, val recordedAt: Long,
+    )
 
     private val app = application as PhotoApp
     val library = app.library
@@ -51,6 +53,9 @@ internal class EditorViewModel(application: Application) : AndroidViewModel(appl
     val captionsVisible = captions.asStateFlow()
     val events = eventChannel.receiveAsFlow()
     val confirmRecordingOverwrite get() = preferences.getBoolean("confirm_recording_overwrite", true)
+    var seekSpeed: Float
+        get() = preferences.getFloat("seek_speed", DEFAULT_SEEK_SPEED)
+        set(speed) { preferences.edit { putFloat("seek_speed", speed) } }
 
     fun setConfirmRecordingOverwrite(enabled: Boolean) {
         preferences.edit { putBoolean("confirm_recording_overwrite", enabled) }
@@ -62,11 +67,12 @@ internal class EditorViewModel(application: Application) : AndroidViewModel(appl
         captions.value = visible
     }
 
-    fun open(uri: Uri, captured: File? = null) = importPhotos(listOf(uri), captured)
+    fun open(uri: Uri, captured: File? = null, capturedAt: Long? = null) =
+        importPhotos(listOf(uri), captured, capturedAt)
 
     fun openSelected(uris: List<Uri>) = importPhotos(uris.distinct())
 
-    private fun importPhotos(uris: List<Uri>, captured: File? = null) {
+    private fun importPhotos(uris: List<Uri>, captured: File? = null, capturedAt: Long? = null) {
         if (uris.isEmpty() || importing.value.loading || importing.value.staticCopyName != null) {
             captured?.let(app.cache::discard)
             return
@@ -79,7 +85,7 @@ internal class EditorViewModel(application: Application) : AndroidViewModel(appl
             try {
                 for (uri in uris) {
                     try {
-                        val photo = importPhoto(uri) ?: continue
+                        val photo = importPhoto(uri, capturedAt) ?: continue
                         if (imported.isEmpty()) firstWarning = photo.warning
                         imported += photo.id
                     } catch (cancelled: CancellationException) {
@@ -104,7 +110,7 @@ internal class EditorViewModel(application: Application) : AndroidViewModel(appl
         staticCopyDecision?.complete(convert)
     }
 
-    private suspend fun importPhoto(uri: Uri): LibraryPhoto? {
+    private suspend fun importPhoto(uri: Uri, capturedAt: Long?): LibraryPhoto? {
         val workspace = app.cache.workspace("import-")
         try {
             val draft = when (val result = withContext(Dispatchers.IO) { library.import(uri, workspace) }) {
@@ -123,7 +129,7 @@ internal class EditorViewModel(application: Application) : AndroidViewModel(appl
                     withContext(Dispatchers.IO) { library.staticCopy(result) }
                 }
             }
-            return library.add(draft)
+            return library.add(draft.copy(photoTakenAt = draft.photoTakenAt ?: capturedAt))
         } finally {
             withContext(NonCancellable + Dispatchers.IO) { app.cache.discard(workspace) }
         }
@@ -135,8 +141,9 @@ internal class EditorViewModel(application: Application) : AndroidViewModel(appl
         try {
             val directory = app.cache.workspace("recording-")
             workspace = directory
+            val recordedAt = System.currentTimeMillis()
             val active = MicrophoneRecording.start(app, File(directory, "recording.m4a"))
-            recorder = ActiveRecording(id, directory, active)
+            recorder = ActiveRecording(id, directory, active, recordedAt)
             active.onLimit = { if (recorder?.recording === active) stopRecording() }
             active.onError = { if (recorder?.recording === active) stopRecording() }
             recording.value = RecordingState(id, SystemClock.elapsedRealtime())
@@ -163,7 +170,7 @@ internal class EditorViewModel(application: Application) : AndroidViewModel(appl
                         throw IOException("未保存这次录音，请录制一段更长的音频后重试", stopped.exceptionOrNull() ?: error)
                     }
                 }
-                library.saveRecording(active.id, audio, duration)
+                library.saveRecording(active.id, audio, duration, active.recordedAt)
                 message("录音已保存")
             } catch (error: Exception) {
                 report("无法保存录音", error)

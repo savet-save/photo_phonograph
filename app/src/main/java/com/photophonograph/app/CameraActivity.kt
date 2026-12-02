@@ -89,6 +89,7 @@ class CameraActivity : ComponentActivity() {
         button.isEnabled = false
         status.text = "正在拍摄…"
         preview.display?.let { camera.targetRotation = it.rotation }
+        val capturedAt = System.currentTimeMillis()
         camera.takePicture(ImageCapture.OutputFileOptions.Builder(file).build(), ContextCompat.getMainExecutor(this),
             object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(output: ImageCapture.OutputFileResults) {
@@ -96,7 +97,8 @@ class CameraActivity : ComponentActivity() {
                         cache.discard(file)
                         return
                     }
-                    setResult(RESULT_OK, Intent().putExtra(PHOTO_PATH, file.absolutePath))
+                    setResult(RESULT_OK, Intent().putExtra(PHOTO_PATH, file.absolutePath)
+                        .putExtra(PHOTO_TAKEN_AT, capturedAt))
                     finish()
                 }
 
@@ -110,5 +112,6 @@ class CameraActivity : ComponentActivity() {
 
     companion object {
         internal const val PHOTO_PATH = "photo_path"
+        internal const val PHOTO_TAKEN_AT = "photo_taken_at"
     }
 }

@@ -6,7 +6,6 @@ import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
-import android.text.format.Formatter
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.LayoutInflater
@@ -26,8 +25,6 @@ import androidx.navigation.fragment.findNavController
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
 import kotlinx.coroutines.launch
-
-private fun Context.formatCacheSize(bytes: Long) = Formatter.formatFileSize(this, bytes).uppercase()
 
 class SettingsFragment : Fragment() {
     private val model: EditorViewModel by activityViewModels()
@@ -52,12 +49,30 @@ class SettingsFragment : Fragment() {
         }, LinearLayout.LayoutParams(-1, -2))
         page.body.addView(context.label("再次录音时，先确认是否覆盖已有录音和字幕。", 14f, mutedColor))
 
+        page.heading("播放", topMargin = 28)
+        val speeds = listOf(1.5f, DEFAULT_SEEK_SPEED, 3f, 4f)
+        fun speedLabel(speed: Float) = speed.toString().removeSuffix(".0") + "x"
+        fun speedTitle() = "快进／快退速度 · " + speedLabel(model.seekSpeed)
+        val playbackSpeed = context.actionButton(speedTitle()) {}.apply { id = R.id.playback_seek_speed }
+        page.body.addView(playbackSpeed, LinearLayout.LayoutParams(-2, -2))
+        playbackSpeed.setOnClickListener {
+            MaterialAlertDialogBuilder(context)
+                .setTitle("快进／快退速度")
+                .setSingleChoiceItems(speeds.map(::speedLabel).toTypedArray(), speeds.indexOf(model.seekSpeed)) { dialog, index ->
+                    model.seekSpeed = speeds[index]
+                    playbackSpeed.text = speedTitle()
+                    dialog.dismiss()
+                }
+                .setNegativeButton("取消", null)
+                .show()
+        }
+
         page.heading("存储", topMargin = 28)
         val size = context.label("正在计算可清理缓存…", 16f, bold = true).apply {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
         fun showSize(bytes: Long) {
-            size.text = "可清理缓存 · " + context.formatCacheSize(bytes)
+            size.text = "可清理缓存 · " + context.formatFileBytes(bytes)
         }
         page.body.addView(size, LinearLayout.LayoutParams(-1, -2).apply { topMargin = context.dp(10) })
         page.body.addView(context.label("清理临时文件和用于分享的副本。", 14f, mutedColor).apply {
@@ -74,7 +89,7 @@ class SettingsFragment : Fragment() {
             scope.launch {
                 val result = cache.clear()
                 showSize(result.remainingBytes)
-                val freed = context.formatCacheSize(result.freedBytes)
+                val freed = context.formatFileBytes(result.freedBytes)
                 model.message(when {
                     result.remainingBytes > 0 -> "已释放 " + freed + "，还有部分缓存可重试清理"
                     result.freedBytes > 0 -> "已清理 " + freed

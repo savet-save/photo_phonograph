@@ -10,4 +10,8 @@
     <item name="caption_overlay" type="id" />
     <item name="next_photo" type="id" />
     <item name="previous_photo" type="id" />
+    <item name="photo_more" type="id" />
+    <item name="photo_playback" type="id" />
+    <item name="record_photo" type="id" />
+    <item name="playback_seek_speed" type="id" />
 </resources>

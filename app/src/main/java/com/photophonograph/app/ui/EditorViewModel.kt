@@ -1,13 +1,20 @@
-package com.photophonograph.app
+package com.photophonograph.app.ui
 
 import android.app.Application
 import android.net.Uri
 import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.util.Log
+import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import androidx.core.content.edit
+import com.photophonograph.app.PhotoApp
+import com.photophonograph.app.audio.Audio
+import com.photophonograph.app.audio.DEFAULT_SEEK_SPEED
+import com.photophonograph.app.audio.MicrophoneRecording
+import com.photophonograph.app.data.library.LibraryPhoto
+import com.photophonograph.app.data.library.PhotoStore
+import com.photophonograph.app.data.photo.PhotoContainer
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CancellationException

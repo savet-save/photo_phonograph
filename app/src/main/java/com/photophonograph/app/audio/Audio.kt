@@ -1,4 +1,4 @@
-package com.photophonograph.app
+package com.photophonograph.app.audio
 
 import android.content.Context
 import android.media.AudioFormat
@@ -9,6 +9,7 @@ import android.media.MediaMetadataRetriever
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.SystemClock
+import com.photophonograph.app.data.photo.PhotoContainer
 import java.io.File
 import java.io.IOException
 import java.nio.ByteOrder

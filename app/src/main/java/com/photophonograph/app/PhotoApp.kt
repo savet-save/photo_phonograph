@@ -3,6 +3,9 @@ package com.photophonograph.app
 import android.app.Application
 import android.util.Log
 import androidx.room.Room
+import com.photophonograph.app.data.library.LibraryDatabase
+import com.photophonograph.app.data.library.PhotoCache
+import com.photophonograph.app.data.library.PhotoLibrary
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob

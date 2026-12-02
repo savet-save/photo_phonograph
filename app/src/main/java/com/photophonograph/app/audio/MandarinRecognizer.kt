@@ -1,4 +1,4 @@
-package com.photophonograph.app
+package com.photophonograph.app.audio
 
 import android.content.res.AssetManager
 import com.k2fsa.sherpa.onnx.OnlineModelConfig

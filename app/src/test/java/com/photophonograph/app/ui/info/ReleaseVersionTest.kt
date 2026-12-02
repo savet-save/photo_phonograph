@@ -1,4 +1,4 @@
-package com.photophonograph.app
+package com.photophonograph.app.ui.info
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull

@@ -1,4 +1,4 @@
-package com.photophonograph.app
+package com.photophonograph.app.ui
 
 import android.Manifest
 import android.app.Dialog
@@ -17,6 +17,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.FileProvider
 import androidx.core.os.bundleOf
 import androidx.core.view.isVisible
+import androidx.fragment.app.FragmentFactory
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -24,6 +25,17 @@ import androidx.navigation.fragment.NavHostFragment
 import androidx.navigation.navOptions
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
+import com.photophonograph.app.R
+import com.photophonograph.app.data.library.LibraryPhoto
+import com.photophonograph.app.data.library.TranscriptStatus
+import com.photophonograph.app.data.photo.PhotoFormat
+import com.photophonograph.app.ui.album.LibraryFragment
+import com.photophonograph.app.ui.camera.CameraActivity
+import com.photophonograph.app.ui.common.applySystemInsets
+import com.photophonograph.app.ui.common.showActions
+import com.photophonograph.app.ui.info.AboutFragment
+import com.photophonograph.app.ui.info.SettingsFragment
+import com.photophonograph.app.ui.viewer.PhotoViewerFragment
 import java.io.File
 import kotlinx.coroutines.launch
 
@@ -66,6 +78,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
+        supportFragmentManager.fragmentFactory = PhotoFragmentFactory
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
         val root = findViewById<View>(R.id.main_root)
@@ -205,4 +218,17 @@ class MainActivity : AppCompatActivity() {
         staticCopyDialog?.dismiss()
         super.onDestroy()
     }
+}
+
+private object PhotoFragmentFactory : FragmentFactory() {
+    // Saved fragment state can still use the class names from earlier app versions.
+    private val previousNames = mapOf(
+        "com.photophonograph.app.LibraryFragment" to LibraryFragment::class.java.name,
+        "com.photophonograph.app.SettingsFragment" to SettingsFragment::class.java.name,
+        "com.photophonograph.app.AboutFragment" to AboutFragment::class.java.name,
+        "com.photophonograph.app.PhotoViewerFragment" to PhotoViewerFragment::class.java.name,
+    )
+
+    override fun instantiate(classLoader: ClassLoader, className: String) =
+        super.instantiate(classLoader, previousNames[className] ?: className)
 }

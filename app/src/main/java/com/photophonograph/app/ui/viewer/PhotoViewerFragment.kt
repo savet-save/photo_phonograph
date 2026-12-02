@@ -1,4 +1,4 @@
-package com.photophonograph.app
+package com.photophonograph.app.ui.viewer
 
 import android.content.Context
 import android.content.res.ColorStateList
@@ -25,11 +25,31 @@ import androidx.viewpager2.widget.ViewPager2
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.floatingactionbutton.FloatingActionButton
 import com.google.android.material.textfield.TextInputEditText
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.CancellationException
+import com.photophonograph.app.R
+import com.photophonograph.app.audio.PhotoPlayer
+import com.photophonograph.app.data.library.LibraryPhoto
+import com.photophonograph.app.data.library.TranscriptStatus
+import com.photophonograph.app.ui.EditorViewModel
+import com.photophonograph.app.ui.MainActivity
+import com.photophonograph.app.ui.common.accentColor
+import com.photophonograph.app.ui.common.accentContainer
+import com.photophonograph.app.ui.common.actionButton
+import com.photophonograph.app.ui.common.dp
+import com.photophonograph.app.ui.common.iconButton
+import com.photophonograph.app.ui.common.inkColor
+import com.photophonograph.app.ui.common.label
+import com.photophonograph.app.ui.common.mutedColor
+import com.photophonograph.app.ui.common.paperColor
+import com.photophonograph.app.ui.common.rounded
+import com.photophonograph.app.ui.common.showActions
+import com.photophonograph.app.ui.common.viewerColor
+import com.photophonograph.app.utils.audioTime
+import com.photophonograph.app.utils.formatFileBytes
 import java.text.DateFormat
 import java.util.Date
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 class PhotoViewerFragment : Fragment() {
     private val model: EditorViewModel by activityViewModels()

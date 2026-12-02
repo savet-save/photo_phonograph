@@ -1,4 +1,4 @@
-package com.photophonograph.app
+package com.photophonograph.app.ui.viewer
 
 import android.content.Context
 import android.content.res.ColorStateList
@@ -13,10 +13,11 @@ import android.view.MotionEvent
 import android.view.ViewConfiguration
 import android.widget.FrameLayout
 import com.google.android.material.button.MaterialButton
+import com.photophonograph.app.R
+import com.photophonograph.app.ui.common.accentColor
+import com.photophonograph.app.ui.common.dp
 import kotlin.math.abs
 import kotlin.math.roundToLong
-
-internal const val DEFAULT_SEEK_SPEED = 2f
 
 internal enum class PlaybackDirection { HORIZONTAL, FORWARD, REWIND }
 

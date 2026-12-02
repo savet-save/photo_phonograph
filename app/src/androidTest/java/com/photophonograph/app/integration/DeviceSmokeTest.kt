@@ -1,8 +1,9 @@
-package com.photophonograph.app
+package com.photophonograph.app.integration
 
 import android.app.Activity
 import android.app.Instrumentation
 import android.content.ClipData
+import android.content.ComponentName
 import android.content.Intent
 import android.content.res.Configuration
 import android.database.sqlite.SQLiteDatabase
@@ -28,20 +29,44 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
-import android.widget.TextView
 import android.widget.ScrollView
+import android.widget.TextView
 import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.navigation.fragment.NavHostFragment
 import androidx.room.Room
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import com.k2fsa.sherpa.onnx.WaveReader
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.materialswitch.MaterialSwitch
+import com.k2fsa.sherpa.onnx.WaveReader
+import com.photophonograph.app.PhotoApp
+import com.photophonograph.app.R
+import com.photophonograph.app.audio.Audio
+import com.photophonograph.app.audio.MandarinRecognizer
+import com.photophonograph.app.data.library.LibraryDatabase
+import com.photophonograph.app.data.library.LibraryPhoto
+import com.photophonograph.app.data.library.PhotoStore
+import com.photophonograph.app.data.library.TranscriptStatus
+import com.photophonograph.app.data.photo.PhotoContainer
+import com.photophonograph.app.data.photo.PhotoFormat
+import com.photophonograph.app.data.photo.StaticPhoto
+import com.photophonograph.app.ui.MainActivity
+import com.photophonograph.app.ui.album.LibraryFragment
+import com.photophonograph.app.ui.camera.CameraActivity
+import com.photophonograph.app.ui.common.dp
+import com.photophonograph.app.ui.info.AboutFragment
+import com.photophonograph.app.ui.info.ReleaseUpdateViewModel
+import com.photophonograph.app.ui.info.SettingsFragment
+import com.photophonograph.app.ui.viewer.FloatingPlayback
+import com.photophonograph.app.ui.viewer.PhotoViewerFragment
+import com.photophonograph.app.ui.viewer.ViewerView
+import com.photophonograph.app.ui.viewer.ZoomPhotoView
+import com.photophonograph.app.utils.audioTime
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteOrder
@@ -79,6 +104,29 @@ class DeviceSmokeTest {
         arguments.getString("expectedSdk")?.let { assertEquals("Android API", it.toInt(), sdk) }
         arguments.getString("expectedPageSize")?.let { assertEquals("Page size", it.toLong(), pageSize) }
         Log.i("PhotoPhonographTest", "Runtime: API $sdk, page size $pageSize bytes")
+    }
+
+    @Test
+    fun existingActivityComponentsAndSavedFragmentNamesStillResolve() {
+        val app = instrumentation.targetContext
+        val previousPackage = PhotoApp::class.java.name.substringBeforeLast('.')
+        for (entryPoint in listOf(MainActivity::class.java, CameraActivity::class.java)) {
+            val alias = ComponentName(app, "$previousPackage.${entryPoint.simpleName}")
+            val component = app.packageManager.getActivityInfo(alias, 0)
+            assertEquals(entryPoint.name, component.targetActivity)
+        }
+        ActivityScenario.launch<MainActivity>(Intent(app, MainActivity::class.java)).use { screen ->
+            screen.onActivity { activity ->
+                val navHost = activity.supportFragmentManager.findFragmentById(R.id.nav_host) as NavHostFragment
+                val factory = navHost.childFragmentManager.fragmentFactory
+                val destinations = listOf(LibraryFragment::class.java, SettingsFragment::class.java,
+                    AboutFragment::class.java, PhotoViewerFragment::class.java)
+                for (destination in destinations) {
+                    val savedName = "$previousPackage.${destination.simpleName}"
+                    assertEquals(destination, factory.instantiate(activity.classLoader, savedName).javaClass)
+                }
+            }
+        }
     }
 
     @Test

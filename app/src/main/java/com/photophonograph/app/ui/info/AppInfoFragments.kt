@@ -1,4 +1,4 @@
-package com.photophonograph.app
+package com.photophonograph.app.ui.info
 
 import android.content.ActivityNotFoundException
 import android.content.Context
@@ -24,6 +24,20 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.fragment.findNavController
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
+import com.photophonograph.app.PhotoApp
+import com.photophonograph.app.R
+import com.photophonograph.app.audio.DEFAULT_SEEK_SPEED
+import com.photophonograph.app.ui.EditorViewModel
+import com.photophonograph.app.ui.common.accentColor
+import com.photophonograph.app.ui.common.actionButton
+import com.photophonograph.app.ui.common.dp
+import com.photophonograph.app.ui.common.iconButton
+import com.photophonograph.app.ui.common.inkColor
+import com.photophonograph.app.ui.common.label
+import com.photophonograph.app.ui.common.mutedColor
+import com.photophonograph.app.ui.common.paperColor
+import com.photophonograph.app.ui.common.rounded
+import com.photophonograph.app.utils.formatFileBytes
 import kotlinx.coroutines.launch
 
 class SettingsFragment : Fragment() {

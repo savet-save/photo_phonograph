@@ -4,16 +4,16 @@
     app:startDestination="@id/libraryFragment">
     <fragment
         android:id="@+id/libraryFragment"
-        android:name="com.photophonograph.app.LibraryFragment" />
+        android:name="com.photophonograph.app.ui.album.LibraryFragment" />
     <fragment
         android:id="@+id/settingsFragment"
-        android:name="com.photophonograph.app.SettingsFragment" />
+        android:name="com.photophonograph.app.ui.info.SettingsFragment" />
     <fragment
         android:id="@+id/aboutFragment"
-        android:name="com.photophonograph.app.AboutFragment" />
+        android:name="com.photophonograph.app.ui.info.AboutFragment" />
     <fragment
         android:id="@+id/photoViewerFragment"
-        android:name="com.photophonograph.app.PhotoViewerFragment">
+        android:name="com.photophonograph.app.ui.viewer.PhotoViewerFragment">
         <argument android:name="photoId" app:argType="string" />
         <argument android:name="importOrder" android:defaultValue="@null" app:argType="string[]" app:nullable="true" />
     </fragment>

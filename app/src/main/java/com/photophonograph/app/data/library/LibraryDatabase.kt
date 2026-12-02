@@ -1,7 +1,7 @@
-package com.photophonograph.app
+package com.photophonograph.app.data.library
 
-import androidx.room.Dao
 import androidx.room.AutoMigration
+import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
 import androidx.room.Insert
@@ -9,6 +9,7 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.RoomDatabase
 import androidx.room.Update
+import com.photophonograph.app.data.photo.PhotoFormat
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "photos")

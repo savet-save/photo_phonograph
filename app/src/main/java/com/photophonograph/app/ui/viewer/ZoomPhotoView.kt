@@ -1,4 +1,4 @@
-package com.photophonograph.app
+package com.photophonograph.app.ui.viewer
 
 import android.annotation.SuppressLint
 import android.content.Context

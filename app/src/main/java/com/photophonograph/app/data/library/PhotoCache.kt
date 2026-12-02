@@ -1,4 +1,4 @@
-package com.photophonograph.app
+package com.photophonograph.app.data.library
 
 import java.io.File
 import java.nio.file.Files

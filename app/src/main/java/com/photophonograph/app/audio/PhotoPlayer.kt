@@ -1,12 +1,16 @@
-package com.photophonograph.app
+package com.photophonograph.app.audio
 
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.media.PlaybackParams
+import com.photophonograph.app.data.library.LibraryPhoto
+import com.photophonograph.app.data.library.PhotoLibrary
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+
+internal const val DEFAULT_SEEK_SPEED = 2f
 
 internal class PhotoPlayer(
     private val library: PhotoLibrary,

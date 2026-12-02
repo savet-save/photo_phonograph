@@ -1,4 +1,4 @@
-package com.photophonograph.app
+package com.photophonograph.app.ui.album
 
 import android.content.Context
 import android.graphics.Bitmap
@@ -25,12 +25,26 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.fragment.findNavController
-import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
 import com.google.android.material.navigation.NavigationView
+import com.photophonograph.app.R
+import com.photophonograph.app.data.library.LibraryPhoto
+import com.photophonograph.app.data.library.PhotoLibrary
+import com.photophonograph.app.ui.EditorViewModel
+import com.photophonograph.app.ui.MainActivity
+import com.photophonograph.app.ui.common.PhotoDiff
+import com.photophonograph.app.ui.common.accentContainer
+import com.photophonograph.app.ui.common.audioSummary
+import com.photophonograph.app.ui.common.dp
+import com.photophonograph.app.ui.common.iconButton
+import com.photophonograph.app.ui.common.inkColor
+import com.photophonograph.app.ui.common.label
+import com.photophonograph.app.ui.common.mutedColor
+import com.photophonograph.app.ui.common.paperColor
+import com.photophonograph.app.ui.common.rounded
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -211,9 +225,4 @@ private class AlbumAdapter(
             card.addView(labels, LinearLayout.LayoutParams(-1, -2))
         }
     }
-}
-
-internal object PhotoDiff : DiffUtil.ItemCallback<LibraryPhoto>() {
-    override fun areItemsTheSame(oldItem: LibraryPhoto, newItem: LibraryPhoto) = oldItem.id == newItem.id
-    override fun areContentsTheSame(oldItem: LibraryPhoto, newItem: LibraryPhoto) = oldItem == newItem
 }

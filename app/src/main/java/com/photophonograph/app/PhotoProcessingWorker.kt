@@ -4,12 +4,15 @@ import android.content.Context
 import android.util.Log
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
+import com.photophonograph.app.audio.MandarinRecognizer
+import com.photophonograph.app.data.library.TranscriptStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
+// WorkManager stores this qualified class name for queued work.
 class PhotoProcessingWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val id = inputData.getString(PHOTO_ID) ?: return Result.failure()

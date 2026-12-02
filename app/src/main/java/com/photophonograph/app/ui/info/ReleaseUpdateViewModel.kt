@@ -1,4 +1,4 @@
-package com.photophonograph.app
+package com.photophonograph.app.ui.info
 
 import android.net.Uri
 import android.util.Log

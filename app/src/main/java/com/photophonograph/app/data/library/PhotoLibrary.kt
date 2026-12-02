@@ -1,4 +1,4 @@
-package com.photophonograph.app
+package com.photophonograph.app.data.library
 
 import android.content.Context
 import android.graphics.Bitmap
@@ -8,6 +8,8 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.workDataOf
+import com.photophonograph.app.PhotoProcessingWorker
+import com.photophonograph.app.data.photo.PhotoContainer
 import java.io.Closeable
 import java.io.File
 import java.io.IOException

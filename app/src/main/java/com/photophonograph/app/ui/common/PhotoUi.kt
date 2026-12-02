@@ -1,4 +1,4 @@
-package com.photophonograph.app
+package com.photophonograph.app.ui.common
 
 import android.content.Context
 import android.content.res.ColorStateList
@@ -6,7 +6,6 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
-import android.text.format.Formatter
 import android.view.View
 import android.widget.ImageButton
 import android.widget.LinearLayout
@@ -17,7 +16,9 @@ import androidx.core.view.WindowInsetsCompat
 import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.button.MaterialButton
-import java.util.Locale
+import com.photophonograph.app.data.library.LibraryPhoto
+import com.photophonograph.app.data.library.TranscriptStatus
+import com.photophonograph.app.utils.audioTime
 
 internal val paperColor = Color.rgb(247, 245, 239)
 internal val inkColor = Color.rgb(25, 40, 34)
@@ -27,8 +28,6 @@ internal val accentContainer = Color.rgb(220, 234, 227)
 internal val viewerColor = Color.rgb(21, 28, 26)
 
 internal fun Context.dp(value: Int) = (value * resources.displayMetrics.density + 0.5f).toInt()
-
-internal fun Context.formatFileBytes(bytes: Long) = Formatter.formatFileSize(this, bytes).uppercase()
 
 internal fun Context.rounded(color: Int, radius: Int) = GradientDrawable().apply {
     setColor(color)
@@ -93,12 +92,6 @@ internal fun Context.showActions(title: String, actions: List<Pair<String, () ->
     dialog.behavior.skipCollapsed = true
     dialog.behavior.state = BottomSheetBehavior.STATE_EXPANDED
     dialog.show()
-}
-
-internal fun audioTime(milliseconds: Long): String {
-    val total = milliseconds / 1000
-    return if (total >= 3600) String.format(Locale.ROOT, "%d:%02d:%02d", total / 3600, total / 60 % 60, total % 60)
-    else String.format(Locale.ROOT, "%02d:%02d", total / 60, total % 60)
 }
 
 internal fun LibraryPhoto.audioSummary() = when {

@@ -13,9 +13,13 @@
         android:roundIcon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:theme="@style/AppTheme">
-        <activity android:name=".CameraActivity" android:exported="false" />
-        <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop"
-            android:windowSoftInputMode="adjustResize">
+        <activity android:name=".ui.camera.CameraActivity" android:exported="false" />
+        <activity android:name=".ui.MainActivity" android:exported="false" android:launchMode="singleTop"
+            android:windowSoftInputMode="adjustResize" />
+        <activity-alias android:name=".CameraActivity" android:exported="false"
+            android:targetActivity=".ui.camera.CameraActivity" />
+        <activity-alias android:name=".MainActivity" android:exported="true"
+            android:targetActivity=".ui.MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -32,7 +36,7 @@
                 <data android:mimeType="image/jpeg" />
                 <data android:mimeType="image/png" />
             </intent-filter>
-        </activity>
+        </activity-alias>
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.files"

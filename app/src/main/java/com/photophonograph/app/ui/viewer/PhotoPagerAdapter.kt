@@ -1,4 +1,4 @@
-package com.photophonograph.app
+package com.photophonograph.app.ui.viewer
 
 import android.content.Context
 import android.graphics.Bitmap
@@ -11,6 +11,14 @@ import android.widget.ScrollView
 import androidx.core.view.isVisible
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
+import com.photophonograph.app.R
+import com.photophonograph.app.data.library.LibraryPhoto
+import com.photophonograph.app.data.library.PhotoLibrary
+import com.photophonograph.app.ui.common.PhotoDiff
+import com.photophonograph.app.ui.common.dp
+import com.photophonograph.app.ui.common.label
+import com.photophonograph.app.ui.common.rounded
+import com.photophonograph.app.ui.common.viewerColor
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job

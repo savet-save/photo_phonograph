@@ -1,4 +1,4 @@
-package com.photophonograph.app
+package com.photophonograph.app.data.library
 
 import android.content.ContentValues
 import android.content.Context
@@ -9,7 +9,10 @@ import android.os.Build
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.exifinterface.media.ExifInterface
-import org.json.JSONObject
+import com.photophonograph.app.audio.Audio
+import com.photophonograph.app.data.photo.PhotoContainer
+import com.photophonograph.app.data.photo.PhotoFormat
+import com.photophonograph.app.data.photo.StaticPhoto
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -19,6 +22,7 @@ import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.time.format.ResolverStyle
+import org.json.JSONObject
 
 internal enum class TranscriptStatus { PENDING, RECOGNIZED, EDITED, FAILED }
 

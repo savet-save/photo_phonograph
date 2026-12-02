@@ -1,4 +1,4 @@
-package com.photophonograph.app
+package com.photophonograph.app.data.photo
 
 import java.io.File
 import java.io.RandomAccessFile

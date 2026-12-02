@@ -1,0 +1,114 @@
+package com.photophonograph.app
+
+import android.content.Intent
+import android.graphics.Color
+import android.os.Bundle
+import android.view.Gravity
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.TextView
+import androidx.activity.ComponentActivity
+import androidx.activity.enableEdgeToEdge
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
+import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import java.io.File
+
+class CameraActivity : ComponentActivity() {
+    private var capture: ImageCapture? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
+        super.onCreate(savedInstanceState)
+        val content = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        val preview = PreviewView(this).apply { contentDescription = "相机预览" }
+        content.addView(preview, FrameLayout.LayoutParams(-1, -1))
+        val status = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            text = "正在打开相机…"
+        }
+        content.addView(status, FrameLayout.LayoutParams(-1, -2, Gravity.TOP).apply { topMargin = dp(16) })
+        val close = Button(this).apply {
+            text = "返回"
+            setOnClickListener { finish() }
+        }
+        content.addView(close, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START).apply {
+            marginStart = dp(12)
+            bottomMargin = dp(16)
+        })
+        val take = Button(this).apply {
+            text = "拍摄"
+            isEnabled = false
+            setOnClickListener { capturePhoto(preview, this, status) }
+        }
+        content.addView(take, FrameLayout.LayoutParams(dp(96), -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+            bottomMargin = dp(16)
+        })
+        ViewCompat.setOnApplyWindowInsetsListener(content) { view, insets ->
+            val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+            insets
+        }
+        setContentView(content)
+        val executor = ContextCompat.getMainExecutor(this)
+        val provider = ProcessCameraProvider.getInstance(this)
+        provider.addListener({
+            if (isDestroyed || isFinishing) return@addListener
+            try {
+                val camera = provider.get()
+                val selector = if (camera.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)) CameraSelector.DEFAULT_BACK_CAMERA
+                else CameraSelector.DEFAULT_FRONT_CAMERA
+                val cameraPreview = Preview.Builder().build().apply { setSurfaceProvider(preview.surfaceProvider) }
+                val photo = ImageCapture.Builder().build()
+                camera.bindToLifecycle(this, selector, cameraPreview, photo)
+                capture = photo
+                status.text = ""
+                take.isEnabled = true
+            } catch (error: Exception) {
+                android.util.Log.e("PhotoPhonograph", "Camera initialization failed", error)
+                status.text = "本设备无法打开相机"
+            }
+        }, executor)
+    }
+
+    private fun capturePhoto(preview: PreviewView, button: Button, status: TextView) {
+        val camera = capture ?: return
+        val file = try {
+            File.createTempFile("capture-", ".jpg", cacheDir)
+        } catch (_: java.io.IOException) {
+            status.text = "存储空间不足，无法拍照"
+            return
+        }
+        button.isEnabled = false
+        status.text = "正在拍摄…"
+        preview.display?.let { camera.targetRotation = it.rotation }
+        camera.takePicture(ImageCapture.OutputFileOptions.Builder(file).build(), ContextCompat.getMainExecutor(this),
+            object : ImageCapture.OnImageSavedCallback {
+                override fun onImageSaved(output: ImageCapture.OutputFileResults) {
+                    if (isDestroyed || isFinishing) {
+                        file.delete()
+                        return
+                    }
+                    setResult(RESULT_OK, Intent().putExtra(PHOTO_PATH, file.absolutePath))
+                    finish()
+                }
+
+                override fun onError(error: ImageCaptureException) {
+                    file.delete()
+                    status.text = "拍摄失败，请重试"
+                    button.isEnabled = true
+                }
+            })
+    }
+
+    companion object {
+        internal const val PHOTO_PATH = "photo_path"
+    }
+}

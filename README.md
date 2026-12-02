@@ -1,0 +1,49 @@
+# 照片留声机
+
+从 Android 照片选择器、文件选择器或相机取得静态 JPG/PNG，录音后在设备上转写普通话。字幕可编辑，并叠在照片顶部。导出的 JPG/PNG 包含原图、录音和字幕，可在本 App 重新打开。分享时选择发送原文件，平台重新编码图片可能移除附加数据。
+
+## 构建与验证
+
+使用 JDK 17、Android SDK 36 和 Gradle Wrapper。设置 `ANDROID_HOME` 或在 Android Studio 中配置本机 SDK。
+
+```powershell
+.\gradlew.bat :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest
+.\gradlew.bat :app:connectedDebugAndroidTest
+```
+
+首次构建会下载已固定版本和 SHA-256 的 sherpa-onnx AAR 和中文 Zipformer Small CTC INT8 模型。AAR 提供 JNI 和 ONNX Runtime，模型打包进 App。运行时可离线录音、转写和编辑。通用 APK 包含 arm64-v8a、armeabi-v7a、x86 与 x86_64。 [sherpa-onnx 2.0.3](https://github.com/k2-fsa/sherpa-onnx/releases/tag/v2.0.3) · [模型文件与测试语音](https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-small-ctc-zh-int8-2025-04-01/tree/763e4e5169ede1a08c65ee03b20ee6adb797ad0a) · [上游模型许可](https://huggingface.co/csukuangfj/icefall-streaming-zipformer-small-ctc-zh-2025-04-01)
+
+GitHub Actions 检查所有打包的原生库、APK 和 AAB 的对齐，并在 Android 9（4 KB）及 Android 16（16 KB）模拟器运行图片解码和普通话转写测试。测试会读取模拟器的实际页大小。
+
+## 留声照片格式 v1
+
+```text
+[原始 JPEG / PNG 字节][归档数据][可变 TLV 描述区][固定 32 字节定位区]
+```
+
+v1 的归档为一段连续的 ZIP，采用 DEFLATE 编码，内部包含 `audio.m4a`、`transcript.json` 和 `manifest.json`。音频为单声道 AAC-LC。JSON 使用 UTF-8，字幕字段为 `text`，同时记录语言、叠加位置、音频时长和转写状态。
+
+### 固定定位区
+
+| 距文件末尾 | 长度 | 内容 |
+|---:|---:|---|
+| 32 字节 | 8 | 原图字节长度 |
+| 24 字节 | 4 | TLV 描述区字节长度 |
+| 20 字节 | 4 | 内容版本，v1 写入 1 |
+| 16 字节 | 16 | 固定容器标记，ASCII `PHOTO-PHONOGRAPH` |
+
+从文件开头起，按原图长度读取原始图片。描述区起始位置为文件长度减去 32 字节，再减去描述区长度。v1 的归档从原图结束处开始，到描述区开始处结束。ZIP 内部偏移相对于归档自身的起始位置。
+
+以后新增内容版本时保留固定定位区的布局和容器标记。读取器遇到未知版本时按原图长度显示原图，跳过描述区和归档。图片解码器对图片结束标记后数据的容忍度由各查看器决定。 [PNG 规范](https://www.w3.org/TR/png-3/) · [JPEG T.81](https://www.itu.int/rec/T-REC-T.81-199209-I/en)
+
+### TLV 描述区
+
+每条记录由 1 字节类型、2 字节值长度和对应长度的值组成。定位区及 TLV 中的多字节整数均使用无符号大端序，记录长度仅计算值。v1 的三个必需字段各出现一次，顺序任意，未知可选字段按长度跳过。当前读取器接受的 v1 描述区上限为 64 KiB。
+
+| 类型 | v1 值长度 | 内容 |
+|---:|---:|---|
+| `0x01` | 1 字节 | 归档类型，`0x01` 表示 ZIP |
+| `0x02` | 1 字节 | 校验算法，`0x01` 表示 CRC-32 |
+| `0x03` | 4 字节 | 整段 ZIP 原始字节的 CRC-32 值 |
+
+v1 默认描述区为 15 字节。以后可分配新的归档或校验算法编号，校验值长度由 TLV 记录决定。新增必需字段或改变归档布局时应提高内容版本。

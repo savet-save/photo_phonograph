@@ -1,0 +1,117 @@
+import java.net.URI
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
+
+plugins {
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.android)
+}
+
+val speechDependencies = layout.buildDirectory.dir("speech-dependencies")
+val sherpaAar = speechDependencies.map { it.file("sherpa-onnx-2.0.3.aar") }
+val modelAssets = speechDependencies.map { it.dir("assets") }
+val testAssets = speechDependencies.map { it.dir("test-assets") }
+val modelBase = "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-small-ctc-zh-int8-2025-04-01/resolve/763e4e5169ede1a08c65ee03b20ee6adb797ad0a"
+
+fun fetchVerified(url: String, local: File, expected: String) {
+    fun digest(file: File): String {
+        val sha = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            var count = input.read(buffer)
+            while (count != -1) {
+                sha.update(buffer, 0, count)
+                count = input.read(buffer)
+            }
+        }
+        return sha.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    if (local.isFile && digest(local) == expected) return
+    local.parentFile.mkdirs()
+    val pending = File(local.parentFile, "${local.name}.partial")
+    try {
+        val connection = URI(url).toURL().openConnection().apply {
+            connectTimeout = 30_000
+            readTimeout = 90_000
+        }
+        connection.getInputStream().use { input -> pending.outputStream().use { input.copyTo(it) } }
+        check(digest(pending) == expected) { "SHA-256 mismatch for ${local.name}" }
+        Files.move(pending.toPath(), local.toPath(), StandardCopyOption.REPLACE_EXISTING)
+    } finally {
+        pending.delete()
+    }
+}
+
+val prepareSpeech = tasks.register("prepareSpeech") {
+    val artifacts = listOf(
+        Triple(sherpaAar.get().asFile, "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-2.0.3.aar", "4c766e2e74c9d33d595338c21fe3b305c73ba45d47e96a235675c33142a2ec50"),
+        Triple(modelAssets.get().file("asr/model.int8.onnx").asFile, "$modelBase/model.int8.onnx", "68c9c943840f7d9cf3e8a4970ba50f404feb5277f611fa82b7e72267786fa84a"),
+        Triple(modelAssets.get().file("asr/tokens.txt").asFile, "$modelBase/tokens.txt", "6fed8c6c248516f38e7faa19404b57413e8ce259f1cbc1fa4aebc86eac32fdfd"),
+        Triple(modelAssets.get().file("asr/bbpe.model").asFile, "$modelBase/bbpe.model", "503204e0690eff065e30d0e01898c9ab06d0e6dc376a741eb6846198f95b2f82"),
+    )
+    inputs.property("sources", artifacts.map { listOf(it.second, it.third) })
+    outputs.files(artifacts.map { it.first })
+    doLast { artifacts.forEach { (file, url, sha) -> fetchVerified(url, file, sha) } }
+}
+
+val prepareSpeechTest = tasks.register("prepareSpeechTest") {
+    val sample = testAssets.get().file("mandarin.wav").asFile
+    val url = "$modelBase/test_wavs/0.wav"
+    val sha = "668bf8df51a10027b84d5d8816a1ce11ae93545538dc05cfe2aa6811d399c250"
+    inputs.property("source", listOf(url, sha))
+    outputs.file(sample)
+    doLast { fetchVerified(url, sample, sha) }
+}
+
+android {
+    namespace = "com.photophonograph.app"
+    compileSdk = 36
+
+    defaultConfig {
+        applicationId = "com.photophonograph.app"
+        minSdk = 28
+        targetSdk = 36
+        versionCode = 1
+        versionName = "0.1.0"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64") }
+    }
+
+    sourceSets.getByName("main").assets.srcDir(files(modelAssets).builtBy(prepareSpeech))
+    sourceSets.getByName("androidTest").assets.srcDir(files(testAssets).builtBy(prepareSpeechTest))
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = false
+            excludes += setOf("**/libsherpa-onnx-c-api.so", "**/libsherpa-onnx-cxx-api.so")
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+kotlin { jvmToolchain(17) }
+
+tasks.named("preBuild") { dependsOn(prepareSpeech) }
+tasks.matching {
+    it.name.endsWith("AndroidTestAssets") ||
+        ("AndroidTest" in it.name && ("LintModel" in it.name || it.name.startsWith("lint")))
+}.configureEach { dependsOn(prepareSpeechTest) }
+
+dependencies {
+    implementation(files(sherpaAar).builtBy(prepareSpeech))
+    implementation("androidx.activity:activity-ktx:1.8.1")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.3")
+    implementation(libs.androidx.lifecycle.viewmodel.ktx)
+    implementation("androidx.camera:camera-camera2:1.4.2")
+    implementation("androidx.camera:camera-lifecycle:1.4.2")
+    implementation("androidx.camera:camera-view:1.4.2")
+    testImplementation(libs.junit)
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.androidx.test.junit)
+}

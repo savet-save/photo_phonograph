@@ -1,0 +1,172 @@
+package com.photophonograph.app
+
+import android.content.ContentValues
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.ImageDecoder
+import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
+import android.provider.OpenableColumns
+import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
+
+internal enum class TranscriptStatus { PENDING, RECOGNIZED, EDITED, FAILED }
+
+internal data class PhotoDraft(
+    val directory: File,
+    val image: File,
+    val format: PhotoFormat,
+    val preview: Bitmap,
+    val name: String,
+    val audio: File? = null,
+    val durationMs: Long = 0,
+    val transcript: String = "",
+    val transcriptStatus: TranscriptStatus = TranscriptStatus.PENDING,
+    val warning: String? = null,
+) {
+    fun exportName() = "${name.substringBeforeLast('.', name)}-留声.${format.extension}"
+}
+
+internal class PhotoStore(private val context: Context) {
+    sealed interface Import {
+        data class Ready(val draft: PhotoDraft) : Import
+        data class NeedsStaticCopy(val directory: File, val image: File, val format: PhotoFormat, val name: String) : Import
+    }
+
+    fun import(uri: Uri, workspace: File): Import {
+        val directory = Files.createTempDirectory(workspace.toPath(), "draft-").toFile()
+        try {
+            val name = displayName(uri) ?: newPhotoName()
+            val source = File(directory, "source")
+            val stream = context.contentResolver.openInputStream(uri) ?: throw IOException("无法读取所选文件")
+            stream.use { input -> source.outputStream().buffered().use { input.copyTo(it) } }
+            val opened = PhotoContainer.open(source, directory)
+            if (opened.image != source) source.delete()
+            if (!StaticPhoto.isStatic(opened.image, opened.format)) {
+                return Import.NeedsStaticCopy(directory, opened.image, opened.format, name)
+            }
+            return Import.Ready(draftFrom(directory, opened, name))
+        } catch (error: Exception) {
+            directory.deleteRecursively()
+            throw error
+        }
+    }
+
+    fun staticCopy(pending: Import.NeedsStaticCopy): PhotoDraft {
+        val photo = decode(pending.image, 4096)
+        try {
+            if (Build.VERSION.SDK_INT >= 34) photo.gainmap = null
+            val image = File(pending.directory, "static.${pending.format.extension}")
+            val compression = when (pending.format) {
+                PhotoFormat.JPEG -> Bitmap.CompressFormat.JPEG
+                PhotoFormat.PNG -> Bitmap.CompressFormat.PNG
+            }
+            image.outputStream().buffered().use {
+                if (!photo.compress(compression, 95, it)) throw IOException("无法生成静态照片")
+            }
+            val draft = draftFrom(pending.directory, PhotoContainer.Opened(image, pending.format, null), pending.name)
+            pending.image.delete()
+            return draft
+        } finally {
+            photo.recycle()
+        }
+    }
+
+    private fun draftFrom(directory: File, opened: PhotoContainer.Opened, name: String): PhotoDraft {
+        val draft = PhotoDraft(directory, opened.image, opened.format, decode(opened.image, 1600), name, warning = opened.warning)
+        val payload = opened.payload ?: return draft
+        val duration = try {
+            Audio.durationMs(payload.audio)
+        } catch (_: Exception) {
+            payload.audio.delete()
+            return draft.copy(warning = "录音无法播放，已打开原图")
+        }
+        return try {
+            val transcript = JSONObject(payload.transcript.toString(Charsets.UTF_8)).getString("text")
+            val state = JSONObject(payload.manifest.toString(Charsets.UTF_8)).getString("transcriptStatus")
+            val status = TranscriptStatus.entries.firstOrNull { it.name.lowercase() == state } ?: TranscriptStatus.PENDING
+            draft.copy(audio = payload.audio, durationMs = duration, transcript = transcript, transcriptStatus = status)
+        } catch (_: org.json.JSONException) {
+            draft.copy(audio = payload.audio, durationMs = duration, warning = "字幕无法读取，录音仍可播放")
+        }
+    }
+
+    fun stage(draft: PhotoDraft, destination: File) {
+        val audio = draft.audio ?: throw IOException("请先录音")
+        val transcript = JSONObject()
+            .put("text", draft.transcript)
+            .put("language", "zh-CN")
+            .put("position", "top")
+        val manifest = JSONObject()
+            .put("durationMs", draft.durationMs)
+            .put("transcriptStatus", draft.transcriptStatus.name.lowercase())
+        PhotoContainer.write(
+            draft.image,
+            PhotoContainer.Payload(audio, transcript.toString().toByteArray(), manifest.toString().toByteArray()),
+            destination,
+        )
+        PhotoContainer.verify(destination)
+    }
+
+    fun saveToGallery(file: File, draft: PhotoDraft): Uri {
+        check(Build.VERSION.SDK_INT >= 29)
+        val resolver = context.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, draft.exportName())
+            put(MediaStore.Images.Media.MIME_TYPE, draft.format.mime)
+            put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/照片留声机")
+            put(MediaStore.Images.Media.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            ?: throw IOException("无法在图库创建文件")
+        try {
+            copyToUri(file, uri)
+            values.clear()
+            values.put(MediaStore.Images.Media.IS_PENDING, 0)
+            if (resolver.update(uri, values, null, null) != 1) throw IOException("无法发布到图库")
+            return uri
+        } catch (error: Exception) {
+            runCatching { resolver.delete(uri, null, null) }
+            throw error
+        }
+    }
+
+    fun copyToUri(file: File, uri: Uri) {
+        val target = context.contentResolver.openOutputStream(uri, "w") ?: throw IOException("无法写入目标文件")
+        target.use { output -> file.inputStream().use { it.copyTo(output) } }
+    }
+
+    private fun decode(image: File, maxSide: Int): Bitmap =
+        ImageDecoder.decodeBitmap(ImageDecoder.createSource(image)) { decoder, info, _ ->
+            val (width, height) = info.size.let { it.width to it.height }
+            val side = maxOf(width, height)
+            if (side > maxSide) {
+                decoder.setTargetSize(
+                    (width.toLong() * maxSide / side).toInt().coerceAtLeast(1),
+                    (height.toLong() * maxSide / side).toInt().coerceAtLeast(1),
+                )
+            }
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            decoder.setOnPartialImageListener { false }
+        }
+
+    private fun displayName(uri: Uri): String? {
+        if (uri.scheme == "file") return uri.lastPathSegment
+        return runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { if (it.moveToFirst()) it.getString(0) else null }
+                ?.replace(Regex("""[/\\\p{Cntrl}]"""), "_")
+                ?.take(100)?.takeIf { it.isNotBlank() }
+        }.getOrNull()
+    }
+
+    companion object {
+        fun newPhotoName(): String =
+            "照片-${LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))}.jpg"
+    }
+}

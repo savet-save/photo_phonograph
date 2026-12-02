@@ -4,6 +4,7 @@
     <item name="album_menu" type="id" />
     <item name="confirm_overwrite" type="id" />
     <item name="clear_cache" type="id" />
+    <item name="about_version" type="id" />
     <item name="photo_pager" type="id" />
     <item name="caption_toggle" type="id" />
     <item name="caption_overlay" type="id" />

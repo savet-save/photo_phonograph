@@ -1,9 +1,13 @@
 package com.photophonograph.app
 
+import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color
+import android.net.Uri
 import android.os.Bundle
 import android.text.format.Formatter
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
@@ -15,7 +19,9 @@ import android.widget.TextView
 import androidx.core.view.ViewCompat
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.activityViewModels
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.fragment.findNavController
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
@@ -85,14 +91,25 @@ class SettingsFragment : Fragment() {
 }
 
 class AboutFragment : Fragment() {
-    @Suppress("DEPRECATION")
+    private val model: EditorViewModel by activityViewModels()
+    private val updates: ReleaseUpdateViewModel by activityViewModels()
+
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, state: Bundle?): View {
         val context = requireContext()
-        val version = context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
         return InfoPage(context, "关于") { findNavController().popBackStack() }.apply {
             heading(context.getString(R.string.app_name))
-            body.addView(context.label("版本 " + version, 14f, mutedColor),
-                LinearLayout.LayoutParams(-1, -2).apply { topMargin = context.dp(8) })
+            body.addView(context.label("", 14f, accentColor).apply {
+                id = R.id.about_version
+                minHeight = context.dp(48)
+                gravity = Gravity.CENTER_VERTICAL
+                compoundDrawablePadding = context.dp(8)
+                setPaddingRelative(0, 0, context.dp(12), 0)
+                isFocusable = true
+                val ripple = TypedValue()
+                context.theme.resolveAttribute(android.R.attr.selectableItemBackground, ripple, true)
+                setBackgroundResource(ripple.resourceId)
+            },
+                LinearLayout.LayoutParams(-2, -2).apply { topMargin = context.dp(8) })
             body.addView(context.label("为照片录音，在设备上离线转写，并分享包含录音和字幕的原图。", 16f),
                 LinearLayout.LayoutParams(-1, -2).apply { topMargin = context.dp(18) })
             heading("开源许可", topMargin = 28)
@@ -103,6 +120,51 @@ class AboutFragment : Fragment() {
                 LinearLayout.LayoutParams(-1, -2).apply { topMargin = context.dp(8) })
             body.addView(context.actionButton("查看模型来源与许可证", ::showModelLicense),
                 LinearLayout.LayoutParams(-2, -2).apply { topMargin = context.dp(12) })
+            body.addView(context.actionButton("GitHub 项目主页") {
+                openGitHub(Uri.parse(PROJECT_GITHUB_URL), "无法打开 GitHub 项目主页")
+            }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = context.dp(12) })
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        val context = view.context
+        val installed = context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
+        val version = view.findViewById<TextView>(R.id.about_version)
+        val versionText = "版本 " + installed
+        val dotSize = context.dp(8)
+        val updateDot = context.rounded(accentColor, 4).apply { setBounds(0, 0, dotSize, dotSize) }
+        fun render(state: ReleaseUpdateViewModel.State) {
+            val checking = state == ReleaseUpdateViewModel.State.Checking
+            val available = state as? ReleaseUpdateViewModel.State.Available
+            version.text = if (checking) versionText + " · 检查中…" else versionText
+            version.isEnabled = !checking
+            version.setCompoundDrawablesRelative(null, null, updateDot.takeIf { available != null }, null)
+            ViewCompat.setStateDescription(version, when {
+                available != null -> "可更新至 " + available.tag
+                checking -> "正在检查更新"
+                else -> "点击检查更新"
+            })
+        }
+        version.setOnClickListener {
+            val state = updates.state.value
+            if (state is ReleaseUpdateViewModel.State.Available) {
+                openGitHub(state.page, "无法打开 GitHub 发布页")
+            } else {
+                updates.check(installed, model::message)
+            }
+        }
+        render(updates.state.value)
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) { updates.state.collect(::render) }
+        }
+    }
+
+    private fun openGitHub(page: Uri, errorMessage: String) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, page))
+        } catch (_: ActivityNotFoundException) {
+            model.message(errorMessage)
         }
     }
 

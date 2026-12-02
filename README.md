@@ -6,6 +6,8 @@
 
 在「我的相册」从左侧滑出菜单，或点左上角菜单按钮，可打开「设置」和「关于」。设置中可查看、清理缓存，也可调整重录前的覆盖确认，默认开启。
 
+在「关于」点版本号可检查 GitHub 上的正式发布。发现新版时，版本号旁会显示小绿点，再点版本号可打开对应的发布页。
+
 停录后先自动保存到应用私有目录，录音可直接播放。普通话转写在设备后台进行，成功后自动更新字幕，失败时仍可播放录音、重新转写或手动输入。导出的 JPG/PNG 包含原图、录音和字幕，可在本 App 重新打开。分享时选择发送原文件，平台重新编码图片可能移除附加数据。
 
 ## 离线转写模型
@@ -30,19 +32,6 @@
 Release APK 的名称取自 `versionName`。例如版本 `0.1.0` 会在 `app/build/outputs/apk/release/` 生成 `photo-phonograph-v0.1.0-armv8.apk`（arm64-v8a）、`photo-phonograph-v0.1.0-armv7.apk`（armeabi-v7a）和 `photo-phonograph-v0.1.0-all.apk`（四种 ABI）。
 
 GitHub Actions 检查所有打包的原生库、APK 和 AAB 的对齐，并在 Android 9（4 KB）及 Android 16（16 KB）模拟器运行图片解码和普通话转写测试。测试会读取模拟器的实际页大小。
-
-### GitHub Actions 签名打包
-
-在仓库的 **Settings → Secrets and variables → Actions** 下填写以下配置。
-
-| 类型 | 名称 | 值 |
-|---|---|---|
-| Secret | `NATIVE_KEYSTORE_BASE64` | 密钥库文件的 Base64 编码 |
-| Secret | `NATIVE_STORE_PASSWORD` | 密钥库密码 |
-| Secret | `NATIVE_KEY_PASSWORD` | 签名密钥密码 |
-| Variable 或 Secret | `NATIVE_KEY_ALIAS` | 签名密钥别名 |
-
-从 Actions 手动运行 **Signed Android Release**。工作流验证签名和三个 APK 的 16 KB 对齐后，将 APK 和 AAB 放入名为 `photo-phonograph-release` 的产物。 [签名工作流](.github/workflows/release.yml)
 
 ## 留声照片格式 v1
 

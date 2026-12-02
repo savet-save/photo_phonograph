@@ -28,6 +28,9 @@ import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.TextView
 import androidx.core.content.FileProvider
+import androidx.core.view.ViewCompat
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -38,6 +41,8 @@ import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteOrder
 import java.nio.file.Files
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.runBlocking
@@ -425,6 +430,70 @@ class DeviceSmokeTest {
         screen.onActivity { activity -> activity.findViewById<View>(R.id.album_menu).performClick() }
         untilDisplayed(screen, title)
         screen.onActivity { activity -> assertTrue(activity.findViewById<View>(itemId).performClick()) }
+    }
+
+    @Test
+    fun aboutVersionChecksThenOpensTheSpecificRelease() = runBlocking {
+        val app = instrumentation.targetContext.applicationContext as PhotoApp
+        val requestedRelease = CompletableDeferred<String?>()
+        val openedPages = Channel<Uri>(Channel.UNLIMITED)
+        var requests = 0
+        val factory = object : ViewModelProvider.Factory {
+            override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                requireNotNull(modelClass.cast(ReleaseUpdateViewModel {
+                    requests++
+                    if (requests == 1) null else requestedRelease.await()
+                }))
+        }
+        val browser = object : Instrumentation.ActivityMonitor() {
+            override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
+                if (intent.action != Intent.ACTION_VIEW) return null
+                openedPages.trySend(requireNotNull(intent.data))
+                return Instrumentation.ActivityResult(Activity.RESULT_OK, null)
+            }
+        }
+        instrumentation.addMonitor(browser)
+        try {
+            ActivityScenario.launch<MainActivity>(Intent(app, MainActivity::class.java)).use { screen ->
+                screen.onActivity { ViewModelProvider(it, factory)[ReleaseUpdateViewModel::class.java] }
+                openAlbumMenuItem(screen, "关于", R.id.aboutFragment)
+                untilDisplayed(screen, "GitHub 项目主页")
+                screen.onActivity { activity ->
+                    assertTrue(activity.window.decorView.findText("GitHub 项目主页")?.performClick() == true)
+                }
+                assertEquals("https://github.com/savet-save/photo_phonograph",
+                    withTimeout(5_000) { openedPages.receive() }.toString())
+                screen.onActivity { activity ->
+                    val version = activity.findViewById<TextView>(R.id.about_version)
+                    assertNull(version.compoundDrawablesRelative[2])
+                    assertTrue(version.performClick())
+                }
+                untilDisplayed(screen, "暂无公开的正式发布")
+                screen.onActivity { activity ->
+                    val version = activity.findViewById<TextView>(R.id.about_version)
+                    assertNull(version.compoundDrawablesRelative[2])
+                    assertTrue(version.performClick())
+                    assertEquals(2, requests)
+                }
+                untilDisplayed(screen, "检查中…", match = { it.endsWith("检查中…") })
+                requestedRelease.complete("v99.0.0")
+                untilDisplayed(screen, "发现新版本 v99.0.0")
+                screen.recreate()
+                untilDisplayed(screen, "版本", match = { it.startsWith("版本 ") })
+                screen.onActivity { activity ->
+                    val version = activity.findViewById<TextView>(R.id.about_version)
+                    assertNotNull(version.compoundDrawablesRelative[2])
+                    assertEquals("可更新至 v99.0.0", ViewCompat.getStateDescription(version))
+                    assertTrue(version.performClick())
+                    assertEquals(2, requests)
+                }
+                assertEquals("https://github.com/savet-save/photo_phonograph/releases/tag/v99.0.0",
+                    withTimeout(5_000) { openedPages.receive() }.toString())
+            }
+        } finally {
+            instrumentation.removeMonitor(browser)
+            openedPages.close()
+        }
     }
 
     private fun clickDialogButton(title: String, bodyText: String, button: String) {

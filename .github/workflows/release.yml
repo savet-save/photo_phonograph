@@ -17,6 +17,9 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: true
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4.0.4
       - name: Install Android platform and build tools

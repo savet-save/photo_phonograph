@@ -1,0 +1,8 @@
+<resources>
+    <item name="album_grid" type="id" />
+    <item name="photo_pager" type="id" />
+    <item name="caption_toggle" type="id" />
+    <item name="caption_overlay" type="id" />
+    <item name="next_photo" type="id" />
+    <item name="previous_photo" type="id" />
+</resources>

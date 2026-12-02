@@ -4,256 +4,221 @@ import android.app.Application
 import android.net.Uri
 import android.os.SystemClock
 import android.provider.DocumentsContract
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.core.content.edit
 import java.io.File
 import java.io.IOException
-import java.nio.file.Files
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
-import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-internal class EditorViewModel(app: Application) : AndroidViewModel(app) {
-    data class State(
-        val draft: PhotoDraft? = null,
-        val busy: String? = null,
-        val message: String = "",
-        val recordingSince: Long? = null,
-        val staticCopy: PhotoStore.Import.NeedsStaticCopy? = null,
-    ) {
-        val idle get() = busy == null && recordingSince == null && staticCopy == null
-    }
+internal class EditorViewModel(application: Application) : AndroidViewModel(application) {
+    data class RecordingState(val photoId: String, val since: Long? = null)
+    data class ImportState(val loading: Boolean = false, val staticCopyName: String? = null)
 
     sealed interface Event {
+        data class OpenPhotos(val ids: List<String>) : Event
+        data class Message(val text: String) : Event
         data class Share(val file: File, val mime: String) : Event
     }
 
-    private val context = app
-    private val store = PhotoStore(app)
-    private val recognizer = MandarinRecognizer(app.assets)
-    private val state = MutableStateFlow(State())
-    private val event = Channel<Event>(Channel.BUFFERED)
-    private val workspace = Files.createTempDirectory(app.cacheDir.toPath(), "phonograph-").toFile()
-    private var recorder: MicrophoneRecording? = null
-    val ui = state.asStateFlow()
-    val events = event.receiveAsFlow()
+    private data class ActiveRecording(val id: String, val workspace: File, val recording: MicrophoneRecording)
 
-    fun open(uri: Uri, captured: File? = null) {
-        if (!state.value.idle) {
+    private val app = application as PhotoApp
+    val library = app.library
+    private val preferences = app.getSharedPreferences("viewer", 0)
+    private val eventChannel = Channel<Event>(Channel.BUFFERED)
+    private val importing = MutableStateFlow(ImportState())
+    private val recording = MutableStateFlow<RecordingState?>(null)
+    private val captions = MutableStateFlow(preferences.getBoolean("captions_visible", false))
+    private var recorder: ActiveRecording? = null
+    private var staticCopyDecision: CompletableDeferred<Boolean>? = null
+
+    val photos = library.photos.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val importState = importing.asStateFlow()
+    val recordingState = recording.asStateFlow()
+    val captionsVisible = captions.asStateFlow()
+    val events = eventChannel.receiveAsFlow()
+
+    fun toggleCaptions() {
+        val visible = !captions.value
+        preferences.edit { putBoolean("captions_visible", visible) }
+        captions.value = visible
+    }
+
+    fun open(uri: Uri, captured: File? = null) = importPhotos(listOf(uri), captured)
+
+    fun openSelected(uris: List<Uri>) = importPhotos(uris.distinct())
+
+    private fun importPhotos(uris: List<Uri>, captured: File? = null) {
+        if (uris.isEmpty() || importing.value.loading || importing.value.staticCopyName != null) {
             captured?.delete()
             return
         }
-        work("正在打开照片…", "无法打开照片", {
+        importing.value = ImportState(loading = true)
+        viewModelScope.launch {
+            val imported = mutableListOf<String>()
+            var firstWarning: String? = null
+            var failed = 0
             try {
-                store.import(uri, workspace)
+                for (uri in uris) {
+                    try {
+                        val photo = importPhoto(uri) ?: continue
+                        if (imported.isEmpty()) firstWarning = photo.warning
+                        imported += photo.id
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        failed++
+                        if (uris.size == 1) report("无法打开照片", error)
+                        else Log.w("PhotoPhonograph", "Unable to import selected photo", error)
+                    }
+                }
             } finally {
-                captured?.delete()
+                if (captured != null) withContext(NonCancellable + Dispatchers.IO) { captured.delete() }
+                importing.value = ImportState()
             }
-        }) { result ->
-            when (result) {
-                is PhotoStore.Import.Ready -> replaceDraft(result.draft)
-                is PhotoStore.Import.NeedsStaticCopy -> state.update { it.copy(staticCopy = result) }
-            }
+            if (imported.isNotEmpty()) eventChannel.trySend(Event.OpenPhotos(imported))
+            if (uris.size > 1 && failed > 0) message("有 " + failed + " 张照片无法导入")
+            else firstWarning?.let(::message)
         }
     }
 
     fun resolveStaticCopy(convert: Boolean) {
-        val pending = state.value.staticCopy ?: return
-        state.update { it.copy(staticCopy = null) }
-        if (!convert) {
-            deleteLater(pending.directory)
-            return
-        }
-        work("正在生成静态照片…", "无法生成静态照片", {
-            try {
-                store.staticCopy(pending)
-            } catch (error: Exception) {
-                pending.directory.deleteRecursively()
-                throw error
-            }
-        }, onSuccess = ::replaceDraft)
+        staticCopyDecision?.complete(convert)
     }
 
-    fun message(text: String) = state.update { it.copy(message = text) }
-
-    fun editTranscript(text: String) {
-        if (!state.value.idle) return
-        val draft = state.value.draft ?: return
-        if (draft.transcript == text) return
-        state.update { it.copy(draft = draft.copy(transcript = text, transcriptStatus = TranscriptStatus.EDITED)) }
-    }
-
-    fun startRecording() {
-        if (!state.value.idle) return
-        val draft = state.value.draft ?: return
-        var file: File? = null
+    private suspend fun importPhoto(uri: Uri): LibraryPhoto? {
+        val workspace = library.workspace("import-")
         try {
-            val target = Files.createTempFile(draft.directory.toPath(), "recording-", ".m4a").toFile()
-            file = target
-            val active = MicrophoneRecording.start(context, target)
-            recorder = active
-            active.onLimit = { if (recorder === active) stopRecording() }
-            active.onError = { if (recorder === active) stopRecording() }
-            state.update { it.copy(recordingSince = SystemClock.elapsedRealtime(), message = "") }
+            val draft = when (val result = withContext(Dispatchers.IO) { library.import(uri, workspace) }) {
+                is PhotoStore.Import.Ready -> result.draft
+                is PhotoStore.Import.NeedsStaticCopy -> {
+                    val decision = CompletableDeferred<Boolean>()
+                    staticCopyDecision = decision
+                    importing.value = ImportState(staticCopyName = result.name)
+                    val convert = try {
+                        decision.await()
+                    } finally {
+                        staticCopyDecision = null
+                        importing.value = ImportState(loading = true)
+                    }
+                    if (!convert) return null
+                    withContext(Dispatchers.IO) { library.staticCopy(result) }
+                }
+            }
+            return library.add(draft)
+        } finally {
+            withContext(NonCancellable + Dispatchers.IO) { workspace.deleteRecursively() }
+        }
+    }
+
+    fun startRecording(id: String) {
+        if (recording.value != null) return
+        var workspace: File? = null
+        try {
+            val directory = library.workspace("recording-")
+            workspace = directory
+            val active = MicrophoneRecording.start(app, File(directory, "recording.m4a"))
+            recorder = ActiveRecording(id, directory, active)
+            active.onLimit = { if (recorder?.recording === active) stopRecording() }
+            active.onError = { if (recorder?.recording === active) stopRecording() }
+            recording.value = RecordingState(id, SystemClock.elapsedRealtime())
         } catch (error: Exception) {
-            file?.delete()
+            workspace?.deleteRecursively()
             report("无法开始录音", error)
         }
     }
 
     fun stopRecording() {
         val active = recorder ?: return
-        val draft = state.value.draft ?: return
         recorder = null
-        state.update { it.copy(recordingSince = null) }
-        work("正在保存录音…", "这段录音无法保存", {
-            val stopped = runCatching { active.finish() }
+        recording.value = RecordingState(active.id)
+        app.scope.launch {
             try {
-                val duration = Audio.durationMs(active.file)
-                if (active.file.length() > PhotoContainer.MAX_AUDIO) throw IOException("录音超过容量上限")
-                duration
-            } catch (error: Exception) {
-                active.file.delete()
-                throw IOException("请录制一段更长的音频后重试", stopped.exceptionOrNull() ?: error)
-            }
-        }) { duration ->
-            draft.audio?.delete()
-            state.update {
-                it.copy(draft = draft.copy(audio = active.file, durationMs = duration, transcript = "",
-                    transcriptStatus = TranscriptStatus.PENDING))
-            }
-            transcribe()
-        }
-    }
-
-    fun transcribe() {
-        val draft = state.value.draft ?: return
-        val audio = draft.audio ?: return
-        work("正在离线转写…", "转写失败，录音已保留", {
-            try {
-                recognizer.transcribe(audio) { ensureActive() }
-            } catch (error: LinkageError) {
-                throw IOException("此设备无法加载语音识别库", error)
-            }
-        }, onError = {
-            state.update { it.copy(draft = draft.copy(transcriptStatus = TranscriptStatus.FAILED)) }
-        }) { text ->
-            state.update {
-                if (text.isBlank()) {
-                    it.copy(
-                        draft = draft.copy(transcriptStatus = TranscriptStatus.FAILED),
-                        message = "没有识别到清晰语音。可以重试或手动填写字幕。",
-                    )
-                } else {
-                    it.copy(draft = draft.copy(transcript = text, transcriptStatus = TranscriptStatus.RECOGNIZED))
+                val audio = active.recording.file
+                val duration = withContext(Dispatchers.IO) {
+                    val stopped = runCatching { active.recording.finish() }
+                    try {
+                        val value = Audio.durationMs(audio)
+                        if (audio.length() > PhotoContainer.MAX_AUDIO) throw IOException("录音超过容量上限")
+                        value
+                    } catch (error: Exception) {
+                        throw IOException("未保存这次录音，请录制一段更长的音频后重试", stopped.exceptionOrNull() ?: error)
+                    }
                 }
-            }
-        }
-    }
-
-    fun export(uri: Uri? = null, gallery: Boolean = false) {
-        val draft = state.value.draft
-        if (draft == null || !state.value.idle) {
-            if (uri != null) {
-                viewModelScope.launch(Dispatchers.IO) { removeUnwrittenDocument(uri) }
-                message("照片已切换或编辑状态已失效，请重新导出")
-            }
-            return
-        }
-        work("正在保存照片…", "保存失败", {
-            val file = Files.createTempFile(workspace.toPath(), "export-", ".${draft.format.extension}").toFile()
-            try {
-                store.stage(draft, file)
-                if (gallery) store.saveToGallery(file, draft) else store.copyToUri(file, checkNotNull(uri))
+                library.saveRecording(active.id, audio, duration)
+                message("录音已保存")
             } catch (error: Exception) {
-                if (uri != null) removeUnwrittenDocument(uri)
-                throw error
+                report("无法保存录音", error)
             } finally {
-                file.delete()
+                withContext(Dispatchers.IO) { active.workspace.deleteRecursively() }
+                recording.value = null
             }
-        }) { message(if (gallery) "已保存到图库的「照片留声机」相册" else "已保存留声照片") }
-    }
-
-    private fun removeUnwrittenDocument(uri: Uri) {
-        runCatching { DocumentsContract.deleteDocument(context.contentResolver, uri) }
-    }
-
-    fun share() {
-        val draft = state.value.draft ?: return
-        work("正在生成分享文件…", "无法生成分享文件", {
-            val shared = File(context.cacheDir, "shared").apply { mkdirs() }
-            // Keep exported files available after the chooser closes so receivers can finish copying.
-            val oldest = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
-            shared.listFiles()?.filter { it.lastModified() < oldest }?.forEach { it.deleteRecursively() }
-            val directory = Files.createTempDirectory(shared.toPath(), "photo-").toFile()
-            val file = File(directory, draft.exportName())
-            try {
-                store.stage(draft, file)
-                file
-            } catch (error: Exception) {
-                directory.deleteRecursively()
-                throw error
-            }
-        }) { event.trySend(Event.Share(it, draft.format.mime)) }
-    }
-
-    private fun replaceDraft(draft: PhotoDraft) {
-        val old = state.value.draft
-        state.update { it.copy(draft = draft, message = draft.warning.orEmpty()) }
-        if (old != null && old.directory != draft.directory) deleteLater(old.directory)
-    }
-
-    private fun deleteLater(directory: File) {
-        viewModelScope.launch(Dispatchers.IO) { directory.deleteRecursively() }
-    }
-
-    private fun report(prefix: String, error: Exception) {
-        android.util.Log.e("PhotoPhonograph", prefix, error)
-        val detail = (error as? IOException)?.message?.takeIf { it.any { char -> char in '\u4e00'..'\u9fff' } }
-        message(detail?.let { "$prefix。$it" } ?: prefix)
-    }
-
-    private fun <T> work(
-        label: String,
-        errorMessage: String,
-        task: suspend CoroutineScope.() -> T,
-        onError: () -> Unit = {},
-        onSuccess: (T) -> Unit,
-    ) {
-        if (!state.value.idle) return
-        state.update { it.copy(busy = label, message = "") }
-        viewModelScope.launch {
-            val result = try {
-                withContext(Dispatchers.IO, task)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                state.update { it.copy(busy = null) }
-                onError()
-                report(errorMessage, error)
-                return@launch
-            }
-            state.update { it.copy(busy = null) }
-            onSuccess(result)
         }
+    }
+
+    fun editTranscript(id: String, text: String) = action("无法保存字幕") {
+        library.editTranscript(id, text)
+    }
+
+    fun retryTranscription(id: String) = action("无法重新转写") {
+        library.retryTranscription(id)
+    }
+
+    fun remove(id: String, done: () -> Unit) = action("无法移除照片") {
+        library.delete(id)
+        done()
+    }
+
+    fun export(id: String, uri: Uri? = null, gallery: Boolean = false) = action("无法导出照片") {
+        try {
+            library.export(id, uri, gallery)
+            message(if (gallery) "已保存到系统图库" else "已保存留声照片")
+        } catch (error: Exception) {
+            if (uri != null) withContext(NonCancellable + Dispatchers.IO) {
+                runCatching { DocumentsContract.deleteDocument(app.contentResolver, uri) }
+            }
+            throw error
+        }
+    }
+
+    fun share(id: String) = action("无法生成分享文件") {
+        val (file, mime) = library.share(id)
+        eventChannel.send(Event.Share(file, mime))
+    }
+
+    fun message(text: String) { eventChannel.trySend(Event.Message(text)) }
+
+    private fun action(label: String, task: suspend () -> Unit) {
+        viewModelScope.launch {
+            try {
+                task()
+            } catch (error: Exception) {
+                report(label, error)
+            }
+        }
+    }
+
+    private fun report(label: String, error: Exception) {
+        if (error is CancellationException) throw error
+        Log.e("PhotoPhonograph", label, error)
+        val detail = (error as? IOException)?.message?.takeIf { text -> text.any { it in '一'..'龥' } }
+        message(detail ?: label)
     }
 
     override fun onCleared() {
-        recorder?.let { active ->
-            runCatching { active.finish() }
-            recorder = null
-        }
-        // The Activity may finish while an IO operation is unwinding.
-        val job = viewModelScope.coroutineContext[kotlinx.coroutines.Job]
-        if (job == null) workspace.deleteRecursively()
-        else job.invokeOnCompletion { workspace.deleteRecursively() }
+        stopRecording()
     }
 }

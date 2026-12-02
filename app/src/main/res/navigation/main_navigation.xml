@@ -1,0 +1,14 @@
+<navigation xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/main_navigation"
+    app:startDestination="@id/libraryFragment">
+    <fragment
+        android:id="@+id/libraryFragment"
+        android:name="com.photophonograph.app.LibraryFragment" />
+    <fragment
+        android:id="@+id/photoViewerFragment"
+        android:name="com.photophonograph.app.PhotoViewerFragment">
+        <argument android:name="photoId" app:argType="string" />
+        <argument android:name="importOrder" android:defaultValue="@null" app:argType="string[]" app:nullable="true" />
+    </fragment>
+</navigation>

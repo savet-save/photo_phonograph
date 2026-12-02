@@ -8,6 +8,7 @@ import java.util.Properties
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
+    id("org.jetbrains.kotlin.kapt")
 }
 
 val localProperties = Properties().apply {
@@ -159,6 +160,8 @@ androidComponents {
 
 kotlin { jvmToolchain(17) }
 
+kapt { arguments { arg("room.schemaLocation", file("schemas").absolutePath) } }
+
 tasks.named("preBuild") { dependsOn(prepareSpeech) }
 tasks.matching {
     it.name.endsWith("AndroidTestAssets") ||
@@ -167,12 +170,20 @@ tasks.matching {
 
 dependencies {
     implementation(project(":sherpa-onnx"))
-    implementation("androidx.activity:activity-ktx:1.8.1")
+    implementation("androidx.activity:activity-ktx:1.10.1")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.3")
     implementation(libs.androidx.lifecycle.viewmodel.ktx)
     implementation("androidx.camera:camera-camera2:1.4.2")
     implementation("androidx.camera:camera-lifecycle:1.4.2")
     implementation("androidx.camera:camera-view:1.4.2")
+    implementation(libs.androidx.appcompat)
+    implementation(libs.androidx.navigation.fragment)
+    implementation(libs.androidx.recyclerview)
+    implementation(libs.androidx.viewpager2)
+    implementation(libs.material)
+    implementation(libs.androidx.room.runtime)
+    kapt(libs.androidx.room.compiler)
+    implementation(libs.androidx.work.runtime)
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.junit)

@@ -1,10 +1,16 @@
 package com.photophonograph.app
 
+import android.app.Activity
+import android.app.Instrumentation
+import android.content.ClipData
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.ImageDecoder
+import android.graphics.Matrix
+import android.graphics.Rect
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
@@ -15,6 +21,8 @@ import android.os.SystemClock
 import android.system.Os
 import android.system.OsConstants
 import android.util.Log
+import android.view.InputDevice
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
@@ -23,10 +31,15 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.k2fsa.sherpa.onnx.WaveReader
+import com.google.android.material.button.MaterialButton
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteOrder
 import java.nio.file.Files
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -142,6 +155,7 @@ class DeviceSmokeTest {
                 .setDataAndType(uri, "image/png")
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             ActivityScenario.launch<MainActivity>(intent).use { screen ->
+                setCaptions(screen, true)
                 untilDisplayed(screen, text)
                 screen.onActivity { activity ->
                     val play = activity.window.decorView.findText("播放")
@@ -156,21 +170,299 @@ class DeviceSmokeTest {
         }
     }
 
-    private fun untilDisplayed(screen: ActivityScenario<MainActivity>, text: String) {
+    @Test
+    fun savedRecordingRemainsPlayableAndLibraryPagesKeepCaptionPreference() = runBlocking {
+        val app = instrumentation.targetContext.applicationContext as PhotoApp
+        val library = app.library
+        val source = temp.newFile("library-sample.png")
+        val bitmap = Bitmap.createBitmap(72, 56, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.CYAN) }
+        source.outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+        val draft = (PhotoStore(app).import(Uri.fromFile(source), temp.newFolder()) as PhotoStore.Import.Ready).draft
+        val audio = temp.newFile("library-sample.m4a")
+        val wave = WaveReader.readWave(instrumentation.context.assets, "mandarin.wav")
+        encodeAac(wave.samples, wave.sampleRate, audio)
+        val first = library.add(draft)
+        var second: LibraryPhoto? = null
+        try {
+            val saved = library.saveRecording(first.id, audio, Audio.durationMs(audio))
+            assertEquals(TranscriptStatus.PENDING, saved.transcriptStatus)
+            assertNotNull(saved.pendingWork)
+            assertTrue(saved.hasAudio)
+            library.openAudio(first.id, requireNotNull(saved.audioId)).use {
+                assertArrayEquals(audio.readBytes(), it.file.readBytes())
+            }
+            val archived = withTimeout(90_000) {
+                library.photos.mapNotNull { photos ->
+                    photos.firstOrNull { it.id == first.id && it.pendingWork == null && it.hasAudio }
+                }.first()
+            }
+            assertEquals(TranscriptStatus.RECOGNIZED, archived.transcriptStatus)
+            assertTrue(archived.transcript.contains("我的研究"))
+            assertNull(archived.draftAudioName)
+            assertEquals(saved.audioId, archived.audioId)
+            PhotoContainer.verify(File(app.filesDir, "library/" + first.id + "/" + archived.imageName))
+
+            val other = library.add(draft.copy(name = "library-second.png"))
+            second = other
+            val caption = "这是第二张照片的字幕。"
+            library.editTranscript(other.id, caption)
+
+            ActivityScenario.launch<MainActivity>(Intent(app, MainActivity::class.java)).use { screen ->
+                untilDisplayed(screen, "我的相册")
+                untilDisplayed(screen, "library-second.png")
+                screen.onActivity { it.showPhoto(other.id) }
+                setCaptions(screen, false)
+                untilDisplayed(screen, "1 / 2", match = { it.startsWith("1 / ") })
+                screen.onActivity { assertNull(it.window.decorView.findText(caption)) }
+                setCaptions(screen, true)
+                untilDisplayed(screen, caption)
+                screen.onActivity { activity ->
+                    val next = activity.findViewById<View>(R.id.next_photo)
+                    assertTrue(next.isEnabled)
+                    next.performClick()
+                }
+                untilDisplayed(screen, "2 / 2", match = { it.startsWith("2 / ") })
+                untilDisplayed(screen, archived.transcript)
+                screen.onActivity { activity ->
+                    val previous = activity.findViewById<View>(R.id.previous_photo)
+                    assertTrue(previous.isEnabled)
+                    previous.performClick()
+                }
+                untilDisplayed(screen, "1 / 2", match = { it.startsWith("1 / ") })
+                untilDisplayed(screen, caption)
+                setCaptions(screen, false)
+                untilHidden(screen, caption)
+            }
+        } finally {
+            library.delete(first.id)
+            second?.let { library.delete(it.id) }
+        }
+    }
+
+    private fun setCaptions(screen: ActivityScenario<MainActivity>, visible: Boolean) {
+        val deadline = SystemClock.elapsedRealtime() + 8_000
+        do {
+            var ready = false
+            screen.onActivity { activity ->
+                val toggle = activity.findViewById<MaterialButton>(R.id.caption_toggle)
+                ready = toggle?.isEnabled == true
+                if (ready && toggle.isChecked != visible) toggle.performClick()
+            }
+            if (ready) return
+            SystemClock.sleep(50)
+        } while (SystemClock.elapsedRealtime() < deadline)
+        throw AssertionError("Caption toggle was unavailable")
+    }
+
+    @Test
+    fun multiplePickedPhotosOpenFirstAndKeepSelectionOrder() = runBlocking {
+        val app = instrumentation.targetContext.applicationContext as PhotoApp
+        val prefix = "picker-" + System.nanoTime()
+        val workspace = File(app.cacheDir, "shared/" + prefix).apply { mkdirs() }
+        val first = File(workspace, prefix + "-first.png")
+        val broken = File(workspace, prefix + "-broken.png").apply { writeText("invalid picture") }
+        val second = File(workspace, prefix + "-second.png")
+        val bitmap = Bitmap.createBitmap(72, 56, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.CYAN) }
+        for (file in listOf(first, second)) {
+            file.outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+        }
+        bitmap.recycle()
+        fun uri(file: File) = FileProvider.getUriForFile(app, app.packageName + ".files", file)
+        val result = Intent().apply {
+            clipData = ClipData.newRawUri("Picked photos", uri(first)).apply {
+                addItem(ClipData.Item(uri(broken)))
+                addItem(ClipData.Item(uri(second)))
+            }
+        }
+        val monitor = object : Instrumentation.ActivityMonitor() {
+            override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
+                if (intent.type != "image/*") return null
+                if (intent.action == Intent.ACTION_OPEN_DOCUMENT) {
+                    assertTrue(intent.getBooleanExtra(Intent.EXTRA_ALLOW_MULTIPLE, false))
+                }
+                return Instrumentation.ActivityResult(Activity.RESULT_OK, result)
+            }
+        }
+        instrumentation.addMonitor(monitor)
+        try {
+            ActivityScenario.launch<MainActivity>(Intent(app, MainActivity::class.java)).use { screen ->
+                screen.onActivity { it.selectPhotos() }
+                untilDisplayed(screen, first.name)
+                untilDisplayed(screen, "1 / 2", match = { it.startsWith("1 / ") })
+                screen.onActivity { it.findViewById<View>(R.id.next_photo).performClick() }
+                untilDisplayed(screen, second.name)
+                untilDisplayed(screen, "2 / 2", match = { it.startsWith("2 / ") })
+            }
+            val imported = app.library.photos.first().filter { it.name.startsWith(prefix) }
+            assertEquals(setOf(first.name, second.name), imported.map { it.name }.toSet())
+        } finally {
+            instrumentation.removeMonitor(monitor)
+            app.library.photos.first().filter { it.name.startsWith(prefix) }.forEach { app.library.delete(it.id) }
+            workspace.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun photoPinchAndPanLeavePagingAvailableAtFitSize() = runBlocking {
+        val app = instrumentation.targetContext.applicationContext as PhotoApp
+        val source = temp.newFile("gesture-sample.png")
+        val bitmap = Bitmap.createBitmap(320, 160, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.GREEN) }
+        source.outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+        bitmap.recycle()
+        val store = PhotoStore(app)
+        val draft = (store.import(Uri.fromFile(source), temp.newFolder()) as PhotoStore.Import.Ready).draft
+        val first = app.library.add(draft)
+        var second: LibraryPhoto? = null
+        try {
+            val other = app.library.add(draft.copy(name = "gesture-second.png"))
+            second = other
+            ActivityScenario.launch<MainActivity>(Intent(app, MainActivity::class.java)).use { screen ->
+                screen.onActivity { it.showPhoto(first.id, listOf(first.id, other.id)) }
+                setCaptions(screen, false)
+                val fitted = photoViewport(screen, first.name)
+                screen.onActivity { activity ->
+                    val captionToggle = activity.findViewById<View>(R.id.caption_toggle)
+                    val toggleLocation = IntArray(2).also(captionToggle::getLocationOnScreen)
+                    if (activity.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
+                        assertTrue("Controls should be left of the photograph", toggleLocation[0] + captionToggle.width <= fitted.area.left)
+                    } else {
+                        assertTrue("Toolbar should be above the photograph", toggleLocation[1] + captionToggle.height <= fitted.area.top)
+                    }
+                }
+                pinch(fitted.area, from = 0.09f, to = 0.4f)
+                val zoomed = photoViewport(screen, first.name)
+                assertTrue("Pinch should enlarge the photo", zoomed.scale > fitted.scale * 1.3f)
+                drag(fitted.area, from = 0f, to = 0.24f)
+                val panned = photoViewport(screen, first.name)
+                assertTrue("A horizontal drag should move the enlarged photo", panned.left > zoomed.left + 5f)
+                assertEquals(zoomed.scale, panned.scale, 0.01f)
+
+                pinch(fitted.area, from = 0.4f, to = 0.04f)
+                val reduced = photoViewport(screen, first.name)
+                assertEquals(fitted.scale, reduced.scale, 0.01f)
+                assertEquals(fitted.left, reduced.left, 0.1f)
+                drag(fitted.area, from = 0.28f, to = -0.32f)
+                untilDisplayed(screen, other.name)
+                assertEquals(fitted.scale, photoViewport(screen, other.name).scale, 0.01f)
+            }
+        } finally {
+            app.library.delete(first.id)
+            second?.let { app.library.delete(it.id) }
+        }
+    }
+
+    private data class PhotoViewport(val area: Rect, val scale: Float, val left: Float)
+
+    private fun photoViewport(screen: ActivityScenario<MainActivity>, name: String): PhotoViewport {
+        val deadline = SystemClock.elapsedRealtime() + 5_000
+        do {
+            var result: PhotoViewport? = null
+            screen.onActivity { activity ->
+                val photo = activity.window.decorView.findPhoto(name)
+                if (photo != null) {
+                    val origin = IntArray(2).also(photo::getLocationOnScreen)
+                    val matrix = FloatArray(9).also(photo.imageMatrix::getValues)
+                    result = PhotoViewport(
+                        Rect(origin[0], origin[1], origin[0] + photo.width, origin[1] + photo.height),
+                        matrix[Matrix.MSCALE_X], matrix[Matrix.MTRANS_X],
+                    )
+                }
+            }
+            result?.let { return it }
+            SystemClock.sleep(50)
+        } while (SystemClock.elapsedRealtime() < deadline)
+        throw AssertionError("Photo viewport did not show <$name>")
+    }
+
+    private fun View.findPhoto(name: String): ZoomPhotoView? {
+        if (this is ZoomPhotoView && contentDescription == name && drawable != null && getGlobalVisibleRect(Rect())) {
+            return this
+        }
+        if (this is ViewGroup) {
+            for (index in 0 until childCount) getChildAt(index).findPhoto(name)?.let { return it }
+        }
+        return null
+    }
+
+    private fun pinch(area: Rect, from: Float, to: Float) {
+        val down = SystemClock.uptimeMillis()
+        val center = area.exactCenterX()
+        val y = area.exactCenterY()
+        val start = area.width() * from
+        sendTouch(down, MotionEvent.ACTION_DOWN, y, center - start)
+        sendTouch(down, MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+            y, center - start, center + start)
+        for (step in 1..12) {
+            val halfSpan = area.width() * (from + (to - from) * step / 12)
+            SystemClock.sleep(16)
+            sendTouch(down, MotionEvent.ACTION_MOVE, y, center - halfSpan, center + halfSpan)
+        }
+        val end = area.width() * to
+        sendTouch(down, MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+            y, center - end, center + end)
+        sendTouch(down, MotionEvent.ACTION_UP, y, center - end)
+    }
+
+    private fun drag(area: Rect, from: Float, to: Float) {
+        val down = SystemClock.uptimeMillis()
+        val center = area.exactCenterX()
+        val y = area.exactCenterY()
+        sendTouch(down, MotionEvent.ACTION_DOWN, y, center + area.width() * from)
+        for (step in 1..10) {
+            SystemClock.sleep(16)
+            sendTouch(down, MotionEvent.ACTION_MOVE, y, center + area.width() * (from + (to - from) * step / 10))
+        }
+        sendTouch(down, MotionEvent.ACTION_UP, y, center + area.width() * to)
+    }
+
+    private fun sendTouch(down: Long, action: Int, y: Float, vararg x: Float) {
+        val pointers = Array(x.size) { index -> MotionEvent.PointerProperties().apply {
+            id = index
+            toolType = MotionEvent.TOOL_TYPE_FINGER
+        } }
+        val coordinates = Array(x.size) { index -> MotionEvent.PointerCoords().apply {
+            this.x = x[index]
+            this.y = y
+            pressure = 1f
+            size = 1f
+        } }
+        val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x.size, pointers, coordinates,
+            0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
+        try {
+            instrumentation.sendPointerSync(event)
+        } finally {
+            event.recycle()
+        }
+    }
+
+    private fun untilHidden(screen: ActivityScenario<MainActivity>, text: String) {
         val deadline = SystemClock.elapsedRealtime() + 5_000
         do {
             var found = false
-            screen.onActivity { activity -> found = activity.window.decorView.findText(text) != null }
+            screen.onActivity { found = it.window.decorView.findText(text) != null }
+            if (!found) return
+            SystemClock.sleep(50)
+        } while (SystemClock.elapsedRealtime() < deadline)
+        throw AssertionError("Caption was still visible")
+    }
+
+    private fun untilDisplayed(screen: ActivityScenario<MainActivity>, text: String, match: (String) -> Boolean = { it == text }) {
+        val deadline = SystemClock.elapsedRealtime() + 5_000
+        do {
+            var found = false
+            screen.onActivity { activity -> found = activity.window.decorView.findText(match) != null }
             if (found) return
             SystemClock.sleep(50)
         } while (SystemClock.elapsedRealtime() < deadline)
         throw AssertionError("Editor did not show <$text>")
     }
 
-    private fun View.findText(value: String): TextView? {
-        if (this is TextView && isShown && text.toString() == value) return this
+    private fun View.findText(value: String) = findText { it == value }
+
+    private fun View.findText(match: (String) -> Boolean): TextView? {
+        if (this is TextView && isShown && match(text.toString()) && getGlobalVisibleRect(Rect())) return this
         if (this is ViewGroup) {
-            for (index in 0 until childCount) getChildAt(index).findText(value)?.let { return it }
+            for (index in 0 until childCount) getChildAt(index).findText(match)?.let { return it }
         }
         return null
     }

@@ -1,0 +1,28 @@
+package com.photophonograph.app
+
+import android.app.Application
+import android.util.Log
+import androidx.room.Room
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+
+class PhotoApp : Application() {
+    private val database by lazy { Room.databaseBuilder(this, LibraryDatabase::class.java, "library.db").build() }
+    internal val library by lazy { PhotoLibrary(this, database.photos()) }
+    internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    internal val recognitionLock = Mutex()
+
+    override fun onCreate() {
+        super.onCreate()
+        scope.launch {
+            try {
+                library.reconcile()
+            } catch (error: Exception) {
+                Log.e("PhotoPhonograph", "Unable to restore pending library work", error)
+            }
+        }
+    }
+}

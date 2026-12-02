@@ -96,29 +96,42 @@ internal class PhotoStore(private val context: Context) {
         }
     }
 
-    fun stage(draft: PhotoDraft, destination: File) {
-        val audio = draft.audio ?: throw IOException("请先录音")
+    fun stage(draft: PhotoDraft, destination: File) = stage(
+        draft.image, draft.audio ?: throw IOException("请先录音"), draft.transcript,
+        draft.transcriptStatus, draft.durationMs, destination,
+    )
+
+    fun stage(
+        image: File,
+        audio: File,
+        text: String,
+        status: TranscriptStatus,
+        durationMs: Long,
+        destination: File,
+    ) {
         val transcript = JSONObject()
-            .put("text", draft.transcript)
+            .put("text", text)
             .put("language", "zh-CN")
             .put("position", "top")
         val manifest = JSONObject()
-            .put("durationMs", draft.durationMs)
-            .put("transcriptStatus", draft.transcriptStatus.name.lowercase())
+            .put("durationMs", durationMs)
+            .put("transcriptStatus", status.name.lowercase())
         PhotoContainer.write(
-            draft.image,
+            image,
             PhotoContainer.Payload(audio, transcript.toString().toByteArray(), manifest.toString().toByteArray()),
             destination,
         )
         PhotoContainer.verify(destination)
     }
 
-    fun saveToGallery(file: File, draft: PhotoDraft): Uri {
+    fun saveToGallery(file: File, draft: PhotoDraft): Uri = saveToGallery(file, draft.format, draft.exportName())
+
+    fun saveToGallery(file: File, format: PhotoFormat, name: String): Uri {
         check(Build.VERSION.SDK_INT >= 29)
         val resolver = context.contentResolver
         val values = ContentValues().apply {
-            put(MediaStore.Images.Media.DISPLAY_NAME, draft.exportName())
-            put(MediaStore.Images.Media.MIME_TYPE, draft.format.mime)
+            put(MediaStore.Images.Media.DISPLAY_NAME, name)
+            put(MediaStore.Images.Media.MIME_TYPE, format.mime)
             put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/照片留声机")
             put(MediaStore.Images.Media.IS_PENDING, 1)
         }
@@ -141,7 +154,7 @@ internal class PhotoStore(private val context: Context) {
         target.use { output -> file.inputStream().use { it.copyTo(output) } }
     }
 
-    private fun decode(image: File, maxSide: Int): Bitmap =
+    fun decode(image: File, maxSide: Int): Bitmap =
         ImageDecoder.decodeBitmap(ImageDecoder.createSource(image)) { decoder, info, _ ->
             val (width, height) = info.size.let { it.width to it.height }
             val side = maxOf(width, height)

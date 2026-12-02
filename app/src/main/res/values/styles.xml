@@ -1,9 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">照片留声机</string>
-    <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+    <style name="AppTheme" parent="Theme.Material3.Light.NoActionBar">
         <item name="android:fontFamily">sans</item>
         <item name="android:colorAccent">#145A4A</item>
+        <item name="colorPrimary">#145A4A</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="colorPrimaryContainer">#DCEAE3</item>
+        <item name="colorOnPrimaryContainer">#153B30</item>
+        <item name="colorSurface">#F7F5EF</item>
+        <item name="colorOnSurface">#192822</item>
         <item name="android:windowBackground">#F7F5EF</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowLightNavigationBar">true</item>

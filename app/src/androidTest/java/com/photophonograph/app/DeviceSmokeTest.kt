@@ -12,6 +12,8 @@ import android.media.MediaMuxer
 import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
+import android.system.Os
+import android.system.OsConstants
 import android.util.Log
 import android.view.View
 import android.view.ViewGroup
@@ -39,6 +41,18 @@ import org.junit.runner.RunWith
 class DeviceSmokeTest {
     @get:Rule val temp = TemporaryFolder()
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
+
+    @Test
+    fun runtimeMatchesExpectedAndroidVersionAndPageSize() {
+        val sdk = Build.VERSION.SDK_INT
+        val pageSize = Os.sysconf(OsConstants._SC_PAGESIZE)
+        val arguments = InstrumentationRegistry.getArguments()
+
+        assertTrue("Unable to read the runtime page size", pageSize > 0)
+        arguments.getString("expectedSdk")?.let { assertEquals("Android API", it.toInt(), sdk) }
+        arguments.getString("expectedPageSize")?.let { assertEquals("Page size", it.toLong(), pageSize) }
+        Log.i("PhotoPhonographTest", "Runtime: API $sdk, page size $pageSize bytes")
+    }
 
     @Test
     fun jpegAndPngWithZipStillDecodeAndPreservePixels() {

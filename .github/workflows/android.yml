@@ -72,6 +72,5 @@ jobs:
           arch: x86_64
           disable-animations: true
           script: |
-            test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "${{ matrix.api }}"
-            test "$(adb shell getconf PAGE_SIZE | tr -d '\r')" = "${{ matrix.pagesize }}"
-            bash ./gradlew :app:connectedDebugAndroidTest
+            bash ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.expectedSdk=${{ matrix.api }} -Pandroid.testInstrumentationRunnerArguments.expectedPageSize=${{ matrix.pagesize }}
+            adb logcat -d -s PhotoPhonographTest:I | grep -F "Runtime: API ${{ matrix.api }}, page size ${{ matrix.pagesize }} bytes"

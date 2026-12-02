@@ -51,11 +51,18 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          apk=app/build/outputs/apk/release/app-release.apk
+          shopt -s nullglob
           aab=app/build/outputs/bundle/release/app-release.aab
           tools="$ANDROID_HOME/build-tools/36.0.0"
-          "$tools/apksigner" verify "$apk"
-          "$tools/zipalign" -c -P 16 4 "$apk"
+          for suffix in armv8 armv7 all; do
+            apks=(app/build/outputs/apk/release/photo-phonograph-v*-"$suffix".apk)
+            if (( ${#apks[@]} != 1 )); then
+              printf 'Expected one %s release APK, found %s\n' "$suffix" "${#apks[@]}" >&2
+              exit 1
+            fi
+            "$tools/apksigner" verify "${apks[0]}"
+            "$tools/zipalign" -c -P 16 4 "${apks[0]}"
+          done
           verification="$(jarsigner -J-Duser.language=en -J-Duser.country=US -verify "$aab")"
           grep -Fx 'jar verified.' <<< "$verification"
       - name: Upload signed release files
@@ -63,6 +70,8 @@ jobs:
         with:
           name: photo-phonograph-release
           path: |
-            app/build/outputs/apk/release/app-release.apk
+            app/build/outputs/apk/release/photo-phonograph-v*-armv8.apk
+            app/build/outputs/apk/release/photo-phonograph-v*-armv7.apk
+            app/build/outputs/apk/release/photo-phonograph-v*-all.apk
             app/build/outputs/bundle/release/app-release.aab
           if-no-files-found: error

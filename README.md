@@ -15,6 +15,8 @@
 
 本地 Release 签名从 `local.properties` 读取 `NATIVE_KEYSTORE_PATH`、`NATIVE_STORE_PASSWORD`、`NATIVE_KEY_ALIAS` 和 `NATIVE_KEY_PASSWORD`。配置后可用 `.\gradlew.bat :app:assembleRelease :app:bundleRelease` 构建签名 APK 和 AAB。
 
+Release APK 的名称取自 `versionName`。例如版本 `0.1.0` 会在 `app/build/outputs/apk/release/` 生成 `photo-phonograph-v0.1.0-armv8.apk`（arm64-v8a）、`photo-phonograph-v0.1.0-armv7.apk`（armeabi-v7a）和 `photo-phonograph-v0.1.0-all.apk`（四种 ABI）。
+
 GitHub Actions 检查所有打包的原生库、APK 和 AAB 的对齐，并在 Android 9（4 KB）及 Android 16（16 KB）模拟器运行图片解码和普通话转写测试。测试会读取模拟器的实际页大小。
 
 ### GitHub Actions 签名打包
@@ -28,7 +30,7 @@ GitHub Actions 检查所有打包的原生库、APK 和 AAB 的对齐，并在 A
 | Secret | `NATIVE_KEY_PASSWORD` | 签名密钥密码 |
 | Variable 或 Secret | `NATIVE_KEY_ALIAS` | 签名密钥别名 |
 
-从 Actions 手动运行 **Signed Android Release**。工作流验证签名和 APK 的 16 KB 对齐后，将 APK 和 AAB 放入名为 `photo-phonograph-release` 的产物。 [签名工作流](.github/workflows/release.yml)
+从 Actions 手动运行 **Signed Android Release**。工作流验证签名和三个 APK 的 16 KB 对齐后，将 APK 和 AAB 放入名为 `photo-phonograph-release` 的产物。 [签名工作流](.github/workflows/release.yml)
 
 ## 留声照片格式 v1
 

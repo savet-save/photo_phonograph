@@ -1,3 +1,4 @@
+import com.android.build.api.variant.FilterConfiguration
 import java.net.URI
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -29,6 +30,7 @@ if (hasReleaseSigning) {
 }
 
 val speechDependencies = layout.buildDirectory.dir("speech-dependencies")
+val releaseApkSuffixes = mapOf("arm64-v8a" to "armv8", "armeabi-v7a" to "armv7")
 val modelAssets = speechDependencies.map { it.dir("assets") }
 val testAssets = speechDependencies.map { it.dir("test-assets") }
 val modelBase = "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-small-ctc-zh-int8-2025-04-01/resolve/763e4e5169ede1a08c65ee03b20ee6adb797ad0a"
@@ -94,7 +96,31 @@ android {
         versionCode = 1
         versionName = "0.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64") }
+    }
+
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
+            isUniversalApk = true
+        }
+    }
+
+    // AGP 8.13 exposes APK naming through ApkVariantOutput.
+    @Suppress("DEPRECATION")
+    applicationVariants.all {
+        val buildTypeName = buildType.name
+        val apkVersion = versionName
+        outputs.withType<com.android.build.gradle.api.ApkVariantOutput>().configureEach {
+            val abi = getFilter(com.android.build.VariantOutput.FilterType.ABI)
+            if (buildTypeName == "release") {
+                val suffix = if (abi == null) "all" else releaseApkSuffixes[abi]
+                if (suffix != null) outputFileName = "photo-phonograph-v$apkVersion-$suffix.apk"
+            } else if (buildTypeName == "debug" && abi == null) {
+                outputFileName = "app-debug.apk"
+            }
+        }
     }
 
     sourceSets.getByName("main").assets.srcDir(files(modelAssets).builtBy(prepareSpeech))
@@ -117,6 +143,17 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+androidComponents {
+    onVariants { variant ->
+        variant.outputs.forEach { output ->
+            val abi = output.filters.firstOrNull { it.filterType == FilterConfiguration.FilterType.ABI }?.identifier
+            if (abi != null && (variant.buildType != "release" || abi !in releaseApkSuffixes)) {
+                output.enabled.set(false)
+            }
+        }
     }
 }
 

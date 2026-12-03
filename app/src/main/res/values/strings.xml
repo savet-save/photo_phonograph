@@ -1,4 +1,11 @@
 <resources>
+    <string name="camera_mode">拍照方式</string>
+    <string name="camera_mode_in_app">应用内相机</string>
+    <string name="camera_mode_system">系统相机</string>
+    <string name="camera_mode_current">拍照方式 · %1$s</string>
+    <string name="system_camera_help">拍完后会导入应用内的「我的相册」。</string>
+    <string name="system_camera_unavailable">无法打开系统相机</string>
+    <string name="system_camera_empty_photo">系统相机未返回照片，请重新拍摄</string>
     <string name="about">关于</string>
     <string name="about_description">为照片录音，在设备上离线转写，并分享包含录音和字幕的原图。</string>
     <string name="add_invite_search">添加邀请搜索</string>

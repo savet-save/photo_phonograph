@@ -2,7 +2,9 @@ package com.photophonograph.app.ui
 
 import android.Manifest
 import android.app.Dialog
+import android.content.ActivityNotFoundException
 import android.content.ClipData
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -29,6 +31,7 @@ import androidx.navigation.navOptions
 import androidx.navigation.fragment.FragmentNavigatorExtras
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
+import com.photophonograph.app.PhotoApp
 import com.photophonograph.app.R
 import com.photophonograph.app.data.library.LibraryPhoto
 import com.photophonograph.app.data.photo.PhotoFormat
@@ -41,6 +44,7 @@ import com.photophonograph.app.ui.info.SettingsFragment
 import com.photophonograph.app.ui.viewer.PhotoViewerFragment
 import com.photophonograph.app.ui.nearby.NearbyShareFragment
 import java.io.File
+import java.io.IOException
 import kotlinx.coroutines.launch
 
 class MainActivity : AppCompatActivity() {
@@ -52,6 +56,8 @@ class MainActivity : AppCompatActivity() {
     private var recordingPhoto: String? = null
     private var recordingOverwriteId: String? = null
     private var exportPhoto: String? = null
+    private var systemCapture: File? = null
+    private val photoCache get() = (application as PhotoApp).cache
     private var photoViewerFullscreen = false
 
     private val picker = registerForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { uris ->
@@ -70,6 +76,21 @@ class MainActivity : AppCompatActivity() {
                 val capturedAt = data.getLongExtra(CameraActivity.PHOTO_TAKEN_AT, 0L).takeIf { it > 0 }
                 model.open(Uri.fromFile(file), file, capturedAt)
             }
+        }
+    }
+    private val systemCamera = registerForActivityResult(object : ActivityResultContracts.TakePicture() {
+        override fun createIntent(context: Context, input: Uri): Intent = super.createIntent(context, input).apply {
+            clipData = ClipData.newRawUri("", input)
+            addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    }) { saved ->
+        val file = systemCapture
+        systemCapture = null
+        if (saved && file != null && file.isFile && file.length() > 0) {
+            model.open(Uri.fromFile(file), file, file.lastModified().takeIf { it > 0 })
+        } else {
+            file?.let(photoCache::discard)
+            if (saved) model.message(getString(R.string.system_camera_empty_photo))
         }
     }
     private val microphonePermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
@@ -99,6 +120,7 @@ class MainActivity : AppCompatActivity() {
         recordingPhoto = savedInstanceState?.getString("recordingPhoto")
         recordingOverwriteId = savedInstanceState?.getString("recordingOverwriteId")
         exportPhoto = savedInstanceState?.getString("exportPhoto")
+        systemCapture = savedInstanceState?.getString("systemCapture")?.let(photoCache::restoreSystemCapture)
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch { model.importState.collect { state ->
@@ -121,6 +143,7 @@ class MainActivity : AppCompatActivity() {
         outState.putString("recordingPhoto", recordingPhoto)
         outState.putString("recordingOverwriteId", recordingOverwriteId)
         outState.putString("exportPhoto", exportPhoto)
+        outState.putString("systemCapture", systemCapture?.name)
         super.onSaveInstanceState(outState)
     }
 
@@ -217,7 +240,43 @@ class MainActivity : AppCompatActivity() {
         else cameraPermission.launch(Manifest.permission.CAMERA)
     }
 
-    private fun launchCamera() = camera.launch(Intent(this, CameraActivity::class.java))
+    private fun launchCamera() {
+        when (model.cameraMode) {
+            CameraMode.IN_APP -> launchInAppCamera()
+            CameraMode.SYSTEM -> launchSystemCamera()
+        }
+    }
+
+    private fun launchInAppCamera() = camera.launch(Intent(this, CameraActivity::class.java))
+
+    private fun launchSystemCamera() {
+        if (systemCapture != null) return
+        val file = try {
+            photoCache.systemCaptureFile()
+        } catch (_: IOException) {
+            model.message(getString(R.string.camera_storage_full))
+            return
+        }
+        systemCapture = file
+        val uri = FileProvider.getUriForFile(this, packageName + ".files", file)
+        try {
+            systemCamera.launch(uri)
+        } catch (_: ActivityNotFoundException) {
+            handleSystemCameraUnavailable(file)
+        } catch (_: SecurityException) {
+            handleSystemCameraUnavailable(file)
+        }
+    }
+
+    private fun handleSystemCameraUnavailable(file: File) {
+        systemCapture = null
+        photoCache.discard(file)
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.system_camera_unavailable)
+            .setPositiveButton(R.string.camera_mode_in_app) { _, _ -> launchInAppCamera() }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
 
     internal fun shareNearby(ids: List<String>) {
         nav.navigate(R.id.nearbyShareFragment, bundleOf(NearbyShareFragment.IDS to ids.toTypedArray()))
@@ -263,6 +322,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         staticCopyDialog?.dismiss()
+        if (isFinishing) systemCapture?.let(photoCache::discard)
         super.onDestroy()
     }
 }

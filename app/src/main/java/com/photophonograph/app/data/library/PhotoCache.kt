@@ -11,6 +11,7 @@ internal class PhotoCache(private val root: File) {
     private val lock = Any()
     private val inUse = mutableSetOf<File>()
     private val shared = File(root, "shared")
+    private val systemCaptures = File(root, "system-captures")
 
     fun workspace(prefix: String): File = synchronized(lock) {
         Files.createTempDirectory(root.toPath(), prefix).toFile().also { inUse += it }
@@ -18,6 +19,16 @@ internal class PhotoCache(private val root: File) {
 
     fun captureFile(): File = synchronized(lock) {
         File.createTempFile("capture-", ".jpg", root).also { inUse += it }
+    }
+
+    fun systemCaptureFile(): File = synchronized(lock) {
+        systemCaptures.mkdirs()
+        File.createTempFile("capture-", ".jpg", systemCaptures).also { inUse += it }
+    }
+
+    fun restoreSystemCapture(name: String): File? = synchronized(lock) {
+        if (!name.matches(Regex("capture-[0-9]+\\.jpg"))) return@synchronized null
+        File(systemCaptures, name).also { inUse += it }
     }
 
     fun shareWorkspace(): File = synchronized(lock) {
@@ -54,9 +65,11 @@ internal class PhotoCache(private val root: File) {
     }
 
     private fun clearableFiles(): List<File> = root.listFiles().orEmpty().flatMap { file ->
-        // Share workspaces are protected individually so completed shares can still be cleaned.
-        if (file == shared && !Files.isSymbolicLink(file.toPath())) file.listFiles().orEmpty().asList()
-        else listOf(file)
+        if ((file == shared || file == systemCaptures) && !Files.isSymbolicLink(file.toPath())) {
+            file.listFiles().orEmpty().asList()
+        } else {
+            listOf(file)
+        }
     }.filterNot(inUse::contains)
 
     private fun sizeOf(file: File): Long {

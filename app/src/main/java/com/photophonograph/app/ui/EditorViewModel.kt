@@ -45,6 +45,11 @@ internal data class CaptionVisibility(val photos: Boolean, val onboarding: Boole
     fun forPhoto(photoId: String?) = if (photoId == OnboardingPhoto.ID) onboarding else photos
 }
 
+internal enum class CameraMode(@param:androidx.annotation.StringRes val label: Int) {
+    IN_APP(R.string.camera_mode_in_app),
+    SYSTEM(R.string.camera_mode_system),
+}
+
 internal class EditorViewModel(application: Application) : AndroidViewModel(application) {
     data class RecordingState(val photoId: String, val since: Long? = null)
     data class ImportState(val loading: Boolean = false, val staticCopyName: String? = null)
@@ -74,6 +79,11 @@ internal class EditorViewModel(application: Application) : AndroidViewModel(appl
     private var staticCopyDecision: CompletableDeferred<Boolean>? = null
 
     private val albumPreferences = app.getSharedPreferences("album", 0)
+    var cameraMode: CameraMode
+        get() = CameraMode.entries.find { it.name == albumPreferences.getString("camera_mode", null) }
+            ?: CameraMode.IN_APP
+        set(mode) { albumPreferences.edit { putString("camera_mode", mode.name) } }
+
     private val _albumSort = MutableStateFlow(
         AlbumSort.entries.find { it.name == albumPreferences.getString("sort", null) } ?: AlbumSort.NEWEST,
     )

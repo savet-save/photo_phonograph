@@ -26,6 +26,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.photophonograph.app.PhotoApp
 import com.photophonograph.app.R
 import com.photophonograph.app.audio.DEFAULT_SEEK_SPEED
+import com.photophonograph.app.ui.CameraMode
 import com.photophonograph.app.ui.EditorViewModel
 import com.photophonograph.app.ui.common.accentColor
 import com.photophonograph.app.ui.common.actionButton
@@ -56,11 +57,11 @@ class SettingsFragment : Fragment() {
         fun speedLabel(speed: Float) = context.getString(R.string.speed_multiplier, speed.toString().removeSuffix(".0"))
         fun speedTitle() = context.getString(R.string.fast_forward_current, speedLabel(model.seekSpeed))
         val playbackSpeed = context.actionButton(speedTitle()) {}.apply { id = R.id.playback_seek_speed }
-        page.body.addView(playbackSpeed, LinearLayout.LayoutParams(-2, -2))
         page.body.addView(
             context.label(context.getString(R.string.fast_forward_help), 14f, mutedColor),
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = context.dp(8) },
         )
+        page.body.addView(playbackSpeed, LinearLayout.LayoutParams(-2, -2).apply { topMargin = context.dp(12) })
         playbackSpeed.setOnClickListener {
             MaterialAlertDialogBuilder(context)
                 .setTitle(context.getString(R.string.fast_forward_speed))
@@ -73,7 +74,33 @@ class SettingsFragment : Fragment() {
                 .show()
         }
 
+        page.heading(context.getString(R.string.camera_mode), topMargin = 28)
+        fun cameraModeTitle() = context.getString(R.string.camera_mode_current, context.getString(model.cameraMode.label))
+        val cameraMode = context.actionButton(cameraModeTitle()) {}
+        page.body.addView(
+            context.label(context.getString(R.string.system_camera_help), 14f, mutedColor),
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = context.dp(8) },
+        )
+        page.body.addView(cameraMode, LinearLayout.LayoutParams(-2, -2).apply { topMargin = context.dp(12) })
+        cameraMode.setOnClickListener {
+            val choices = CameraMode.entries
+            MaterialAlertDialogBuilder(context)
+                .setTitle(R.string.camera_mode)
+                .setSingleChoiceItems(choices.map { context.getString(it.label) }.toTypedArray(),
+                    choices.indexOf(model.cameraMode)) { dialog, index ->
+                    model.cameraMode = choices[index]
+                    cameraMode.text = cameraModeTitle()
+                    dialog.dismiss()
+                }
+                .setNegativeButton(R.string.cancel, null)
+                .show()
+        }
+
         page.heading(context.getString(R.string.settings_storage), topMargin = 28)
+        page.body.addView(
+            context.label(context.getString(R.string.cache_cleanup_description), 14f, mutedColor),
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = context.dp(8) },
+        )
         val size = context.label(context.getString(R.string.cache_calculating), 16f, bold = true).apply {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
@@ -81,9 +108,6 @@ class SettingsFragment : Fragment() {
             size.text = context.getString(R.string.cache_clearable, context.formatFileBytes(bytes))
         }
         page.body.addView(size, LinearLayout.LayoutParams(-1, -2).apply { topMargin = context.dp(10) })
-        page.body.addView(context.label(context.getString(R.string.cache_cleanup_description), 14f, mutedColor).apply {
-            setPadding(0, context.dp(5), 0, 0)
-        })
         val clear = context.actionButton(context.getString(R.string.cache_clear)) {}.apply {
             id = R.id.clear_cache
             isEnabled = false

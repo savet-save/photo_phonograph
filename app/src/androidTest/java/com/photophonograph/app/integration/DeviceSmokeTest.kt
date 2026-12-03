@@ -313,8 +313,15 @@ class DeviceSmokeTest {
                     val play = activity.findViewById<MaterialButton>(R.id.photo_playback)
                     val control = play.parent as FloatingPlayback
                     assertTrue(control.pausedTime.isShown)
+                    assertTrue(control.timeline.isShown)
                     assertTrue(control.timeline.progress >= 400)
+                    assertTrue(control.timeline.getGlobalVisibleRect(trackBounds))
                 }
+                val pausedTap = SystemClock.uptimeMillis()
+                val quarter = trackBounds.left + trackBounds.width() / 4f
+                sendTouch(pausedTap, MotionEvent.ACTION_DOWN, trackBounds.exactCenterY(), quarter)
+                sendTouch(pausedTap, MotionEvent.ACTION_UP, trackBounds.exactCenterY(), quarter)
+                untilPlaybackStarts(screen)
                 screen.onActivity { activity ->
                     assertTrue(activity.findViewById<View>(R.id.record_photo).performClick())
                 }

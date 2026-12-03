@@ -38,6 +38,8 @@ internal class FloatingPlayback(context: Context) : FrameLayout(context) {
     private val elapsedColor = ContextCompat.getColor(context, R.color.playback_elapsed)
     private val foregroundColor = ContextCompat.getColor(context, R.color.playback_foreground)
     private val transparent = ColorStateList.valueOf(ContextCompat.getColor(context, android.R.color.transparent))
+    private val backgroundColor = ContextCompat.getColor(context, R.color.playback_background)
+    private val foregroundTint = ColorStateList.valueOf(foregroundColor)
     private var expanded = false
     private var playingIcon = false
     private var animation: ValueAnimator? = null
@@ -67,28 +69,33 @@ internal class FloatingPlayback(context: Context) : FrameLayout(context) {
         max = 1000
         contentDescription = "播放进度"
         layoutDirection = LAYOUT_DIRECTION_LTR
+        // Keep the full thumb inside the seek bar at both ends of the track.
+        val thumbRadius = ((thumb?.intrinsicWidth ?: 0) + 1) / 2
+        setPadding(thumbRadius, paddingTop, maxOf(paddingRight, thumbRadius), paddingBottom)
         progressTintList = ColorStateList.valueOf(elapsedColor)
         progressBackgroundTintList = ContextCompat.getColorStateList(context, R.color.playback_track_background)
-        thumbTintList = ColorStateList.valueOf(foregroundColor)
+        thumbTintList = foregroundTint
         isVisible = false
     }
     val pausedTime = TextView(context).apply {
         gravity = Gravity.CENTER
+        background = context.rounded(backgroundColor, 8)
+        setPadding(context.dp(4), 0, context.dp(4), 0)
         setTextColor(elapsedColor)
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         isVisible = false
     }
 
     init {
-        background = context.rounded(ContextCompat.getColor(context, R.color.playback_background), 28)
+        background = context.rounded(backgroundColor, 28)
         elevation = context.dp(6).toFloat()
         addView(timeline, LayoutParams(LayoutParams.MATCH_PARENT, context.dp(52)).apply {
             leftMargin = iconWidth
             rightMargin = context.dp(12)
         })
-        addView(pausedTime, LayoutParams(LayoutParams.MATCH_PARENT, context.dp(22), Gravity.BOTTOM).apply {
+        addView(pausedTime, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER_VERTICAL).apply {
             leftMargin = iconWidth
-            rightMargin = context.dp(12)
+            rightMargin = context.dp(12) + timeline.paddingRight
         })
         addView(button, LayoutParams(LayoutParams.MATCH_PARENT, context.dp(52), Gravity.LEFT))
     }
@@ -99,6 +106,7 @@ internal class FloatingPlayback(context: Context) : FrameLayout(context) {
             button.layoutParams = button.layoutParams.apply {
                 width = if (expanded) iconWidth else LayoutParams.MATCH_PARENT
             }
+            button.setPaddingRelative(if (expanded) context.dp(8) else 0, 0, 0, 0)
             animateWidth()
         }
         if (playingIcon != playing) {
@@ -107,9 +115,8 @@ internal class FloatingPlayback(context: Context) : FrameLayout(context) {
         }
         timeline.isVisible = expanded
         val paused = expanded && !playing
-        val trackHeight = context.dp(if (paused) 30 else 52)
-        if (timeline.layoutParams.height != trackHeight) {
-            timeline.layoutParams = timeline.layoutParams.apply { height = trackHeight }
+        if (pausedTime.isVisible != paused) {
+            timeline.thumbTintList = if (paused) transparent else foregroundTint
         }
         pausedTime.isVisible = paused
         if (paused && pausedTime.text != time) pausedTime.text = time
@@ -120,6 +127,21 @@ internal class FloatingPlayback(context: Context) : FrameLayout(context) {
         if (button.contentDescription != description) button.contentDescription = description
         button.setTextColor(if (hasProgress) elapsedColor else foregroundColor)
         timeline.progress = (fraction.coerceIn(0f, 1f) * timeline.max).roundToInt()
+        positionPausedTime()
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        positionPausedTime()
+    }
+
+    private fun positionPausedTime() {
+        if (!pausedTime.isVisible || pausedTime.width == 0) return
+        val fraction = timeline.progress.toFloat() / timeline.max
+        val trackWidth = timeline.width - timeline.paddingLeft - timeline.paddingRight
+        val thumbX = trackWidth * fraction
+        pausedTime.translationX = timeline.paddingLeft + (thumbX - pausedTime.width / 2f)
+            .coerceIn(0f, (trackWidth - pausedTime.width).coerceAtLeast(0).toFloat())
     }
 
     private fun targetWidth(available: Int): Int {
@@ -183,6 +205,7 @@ internal class FloatingPlayback(context: Context) : FrameLayout(context) {
         finish: (Boolean) -> Unit = {},
     ) {
         val slop = ViewConfiguration.get(context).scaledTouchSlop
+        val holdTimeout = ViewConfiguration.getLongPressTimeout().toLong()
         var x = 0f
         var y = 0f
         var moved = false
@@ -201,7 +224,7 @@ internal class FloatingPlayback(context: Context) : FrameLayout(context) {
                     holding = false
                     held = false
                     view.isPressed = true
-                    if (start != null) view.postDelayed(hold, ViewConfiguration.getLongPressTimeout().toLong())
+                    if (start != null) view.postDelayed(hold, holdTimeout)
                     view.parent.requestDisallowInterceptTouchEvent(true)
                 }
                 MotionEvent.ACTION_MOVE -> if (maxOf(abs(event.rawX - x), abs(event.rawY - y)) > slop) {
@@ -215,7 +238,9 @@ internal class FloatingPlayback(context: Context) : FrameLayout(context) {
                     view.parent.requestDisallowInterceptTouchEvent(false)
                     val released = event.actionMasked == MotionEvent.ACTION_UP
                     if (holding) finish(released)
-                    else if (released && !moved && !held && view.isEnabled) onTap(event.x)
+                    else if (released && !moved && !held && view.isEnabled &&
+                        event.eventTime - event.downTime < holdTimeout
+                    ) onTap(event.x)
                     holding = false
                     moved = true
                 }

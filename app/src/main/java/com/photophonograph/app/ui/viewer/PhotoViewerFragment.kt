@@ -151,7 +151,7 @@ class PhotoViewerFragment : Fragment() {
             val audio = player ?: return@setSeekListener
             if (audio.hasStarted && !audio.atEnd && !audio.loading && fastForward == null) {
                 val target = (track.durationMs * fraction.toDouble()).roundToLong()
-                audio.jump(photo.id, track.id, target, play = audio.playing && target < track.durationMs)
+                audio.jump(photo.id, track.id, target, play = target < track.durationMs)
             }
         }
 

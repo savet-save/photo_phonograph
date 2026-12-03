@@ -45,10 +45,10 @@ internal class PhotoStore(private val context: Context) {
         data class NeedsStaticCopy(val directory: File, val image: File, val format: PhotoFormat, val name: String) : Import
     }
 
-    fun import(uri: Uri, workspace: File): Import {
+    fun import(uri: Uri, workspace: File, filename: String? = null): Import {
         val directory = Files.createTempDirectory(workspace.toPath(), "draft-").toFile()
         try {
-            val name = displayName(uri) ?: newPhotoName()
+            val name = filename ?: displayName(uri) ?: newPhotoName()
             val source = File(directory, "source")
             val stream = context.contentResolver.openInputStream(uri) ?: throw IOException("无法读取所选文件")
             stream.use { input -> source.outputStream().buffered().use { input.copyTo(it) } }

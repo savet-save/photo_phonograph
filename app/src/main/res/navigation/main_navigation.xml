@@ -12,6 +12,9 @@
         android:id="@+id/aboutFragment"
         android:name="com.photophonograph.app.ui.info.AboutFragment" />
     <fragment
+        android:id="@id/nearbyShareFragment"
+        android:name="com.photophonograph.app.ui.nearby.NearbyShareFragment" />
+    <fragment
         android:id="@+id/photoViewerFragment"
         android:name="com.photophonograph.app.ui.viewer.PhotoViewerFragment">
         <argument android:name="photoId" app:argType="string" />

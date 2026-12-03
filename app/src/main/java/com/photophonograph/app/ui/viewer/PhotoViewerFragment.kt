@@ -450,6 +450,7 @@ class PhotoViewerFragment : Fragment() {
                 })
                 add("导出留声照片" to { host.exportChoices(photo) })
             }
+            add("附近分享" to { host.shareNearby(listOf(photo.id)) })
             add("从相册移除" to { confirmRemoval(photo) })
         }
         requireContext().showActions("照片操作", actions)

@@ -124,6 +124,8 @@ class LibraryFragment : Fragment() {
             album.cancel.isEnabled = !deleting
             album.delete.isEnabled = selected.isNotEmpty() && !deleting
             album.delete.text = "删除（${selected.size}）"
+            album.share.isEnabled = selected.isNotEmpty() && !deleting
+            album.share.text = "分享（${selected.size}）"
             adapter.editing = editing
             for (index in 0 until album.gallery.childCount) {
                 adapter.bindSelection(album.gallery.getChildViewHolder(album.gallery.getChildAt(index)) as AlbumAdapter.Tile)
@@ -172,6 +174,9 @@ class LibraryFragment : Fragment() {
                 editing = false
                 renderSelection()
             }
+        }
+        album.share.setOnClickListener {
+            if (!deleting && selected.isNotEmpty()) host.shareNearby(selected.toList())
         }
         album.delete.setOnClickListener {
             val ids = selected.toSet()
@@ -249,8 +254,9 @@ private class AlbumView(context: Context) : DrawerLayout(context) {
         addHeaderView(context.label(context.getString(R.string.app_name), 22f, bold = true).apply {
             setPadding(context.dp(20), context.dp(24), context.dp(20), context.dp(12))
         })
-        menu.add(Menu.NONE, R.id.settingsFragment, 0, "设置").setIcon(R.drawable.ic_settings)
-        menu.add(Menu.NONE, R.id.aboutFragment, 1, "关于").setIcon(R.drawable.ic_info)
+        menu.add(Menu.NONE, R.id.nearbyShareFragment, 0, R.string.receive_phonograph_photos).setIcon(R.drawable.ic_receive)
+        menu.add(Menu.NONE, R.id.settingsFragment, 1, "设置").setIcon(R.drawable.ic_settings)
+        menu.add(Menu.NONE, R.id.aboutFragment, 2, "关于").setIcon(R.drawable.ic_info)
     }
     val gallery = RecyclerView(context).apply {
         id = R.id.album_grid
@@ -269,11 +275,13 @@ private class AlbumView(context: Context) : DrawerLayout(context) {
     }
     val sort = Button(context, null, android.R.attr.borderlessButtonStyle)
     val cancel = Button(context, null, android.R.attr.borderlessButtonStyle).apply { text = "取消" }
+    val share = Button(context, null, android.R.attr.borderlessButtonStyle)
     val delete = Button(context, null, android.R.attr.borderlessButtonStyle)
     val actions = LinearLayout(context).apply {
         gravity = Gravity.END or Gravity.CENTER_VERTICAL
         setPadding(context.dp(12), 0, context.dp(12), 0)
         addView(cancel)
+        addView(share)
         addView(delete)
         isVisible = false
     }

@@ -39,6 +39,7 @@ import com.photophonograph.app.ui.common.showActions
 import com.photophonograph.app.ui.info.AboutFragment
 import com.photophonograph.app.ui.info.SettingsFragment
 import com.photophonograph.app.ui.viewer.PhotoViewerFragment
+import com.photophonograph.app.ui.nearby.NearbyShareFragment
 import java.io.File
 import kotlinx.coroutines.launch
 
@@ -217,6 +218,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun launchCamera() = camera.launch(Intent(this, CameraActivity::class.java))
+
+    internal fun shareNearby(ids: List<String>) {
+        nav.navigate(R.id.nearbyShareFragment, bundleOf(NearbyShareFragment.IDS to ids.toTypedArray()))
+    }
 
     private fun openIncoming(intent: Intent) {
         val uri = when (intent.action) {

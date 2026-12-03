@@ -1,4 +1,5 @@
 <resources>
+    <item name="nearbyShareFragment" type="id" />
     <item name="album_grid" type="id" />
     <item name="album_drawer" type="id" />
     <item name="album_menu" type="id" />

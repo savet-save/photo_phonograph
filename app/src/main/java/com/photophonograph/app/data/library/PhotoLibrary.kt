@@ -40,7 +40,19 @@ internal class PhotoLibrary(private val context: Context, private val dao: Libra
     private val lock = Mutex()
     val photos = dao.observePhotos()
 
-    fun import(uri: Uri, workspace: File) = store.import(uri, workspace)
+    fun import(uri: Uri, workspace: File, filename: String? = null) = store.import(uri, workspace, filename)
+
+    suspend fun prepareNearbyShare(id: String, workspace: File): File {
+        val (photo, output) = prepareExport(id, workspace, allowStatic = true)
+        val filename = if (photo.hasAudio) photo.exportName() else photo.name
+        return withContext(Dispatchers.IO) {
+            val safeName = filename.substringAfterLast('/').substringAfterLast('\\')
+                .filterNot(Char::isISOControl).take(80)
+                .takeUnless { it.isBlank() || it in setOf(".", "..", output.name) }
+                ?: "photo.${photo.format.extension}"
+            Files.move(output.toPath(), File(workspace, safeName).toPath()).toFile()
+        }
+    }
     fun staticCopy(pending: PhotoStore.Import.NeedsStaticCopy) = store.staticCopy(pending)
 
     suspend fun installOnboardingPhoto() {
@@ -310,11 +322,15 @@ internal class PhotoLibrary(private val context: Context, private val dao: Libra
         }
     }
 
-    private suspend fun prepareExport(id: String, workspace: File): Pair<LibraryPhoto, File> {
+    private suspend fun prepareExport(
+        id: String,
+        workspace: File,
+        allowStatic: Boolean = false,
+    ): Pair<LibraryPhoto, File> {
         val output = File(workspace, "output")
         val (entry, snapshot) = onDisk {
             val photo = find(id)
-            if (!photo.hasAudio) throw IOException("请先录音")
+            if (!allowStatic && !photo.hasAudio) throw IOException("请先录音")
             if (photo.pendingWork == null) {
                 image(photo).copyTo(output)
                 photo to null
@@ -324,7 +340,7 @@ internal class PhotoLibrary(private val context: Context, private val dao: Libra
         }
         withContext(Dispatchers.IO) {
             if (snapshot != null) snapshot.stage(output)
-            else PhotoContainer.verify(output)
+            else if (entry.hasAudio) PhotoContainer.verify(output)
         }
         return entry to output
     }

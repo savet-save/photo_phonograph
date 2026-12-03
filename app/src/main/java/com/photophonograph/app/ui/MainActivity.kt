@@ -16,6 +16,9 @@ import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.FileProvider
 import androidx.core.os.bundleOf
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.isVisible
 import androidx.fragment.app.FragmentFactory
 import androidx.lifecycle.Lifecycle
@@ -27,7 +30,6 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
 import com.photophonograph.app.R
 import com.photophonograph.app.data.library.LibraryPhoto
-import com.photophonograph.app.data.library.TranscriptStatus
 import com.photophonograph.app.data.photo.PhotoFormat
 import com.photophonograph.app.ui.album.LibraryFragment
 import com.photophonograph.app.ui.camera.CameraActivity
@@ -46,7 +48,9 @@ class MainActivity : AppCompatActivity() {
     }
     private var staticCopyDialog: Dialog? = null
     private var recordingPhoto: String? = null
+    private var recordingOverwriteId: String? = null
     private var exportPhoto: String? = null
+    private var photoViewerFullscreen = false
 
     private val picker = registerForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { uris ->
         model.openSelected(uris)
@@ -68,8 +72,10 @@ class MainActivity : AppCompatActivity() {
     }
     private val microphonePermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
         val photo = recordingPhoto
+        val overwriteId = recordingOverwriteId
         recordingPhoto = null
-        if (allowed && photo != null) model.startRecording(photo)
+        recordingOverwriteId = null
+        if (allowed && photo != null) model.startRecording(photo, overwriteId)
         else if (!allowed) model.message("开启麦克风权限后可以录音")
     }
     private val cameraPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
@@ -83,8 +89,13 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
         val root = findViewById<View>(R.id.main_root)
         val progress = findViewById<View>(R.id.import_progress)
-        root.applySystemInsets()
+        nav.addOnDestinationChangedListener { _, destination, _ ->
+            photoViewerFullscreen = destination.id == R.id.photoViewerFragment
+            root.applySystemInsets(includeSystemBars = !photoViewerFullscreen)
+            updateSystemBars()
+        }
         recordingPhoto = savedInstanceState?.getString("recordingPhoto")
+        recordingOverwriteId = savedInstanceState?.getString("recordingOverwriteId")
         exportPhoto = savedInstanceState?.getString("exportPhoto")
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -106,6 +117,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString("recordingPhoto", recordingPhoto)
+        outState.putString("recordingOverwriteId", recordingOverwriteId)
         outState.putString("exportPhoto", exportPhoto)
         super.onSaveInstanceState(outState)
     }
@@ -114,6 +126,23 @@ class MainActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         openIncoming(intent)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && photoViewerFullscreen) updateSystemBars()
+    }
+
+    private fun updateSystemBars() {
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        val bars = WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.navigationBars()
+        if (photoViewerFullscreen) {
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(bars)
+        } else {
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
+            controller.show(bars)
+        }
     }
 
     internal fun showPhoto(id: String, importOrder: List<String> = emptyList()) {
@@ -139,11 +168,12 @@ class MainActivity : AppCompatActivity() {
             .build())
     }
 
-    internal fun requestRecording(id: String) {
+    internal fun requestRecording(id: String, overwriteId: String?) {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            model.startRecording(id)
+            model.startRecording(id, overwriteId)
         } else {
             recordingPhoto = id
+            recordingOverwriteId = overwriteId
             microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
@@ -160,7 +190,7 @@ class MainActivity : AppCompatActivity() {
             })
             add("分享留声照片" to { model.share(photo.id) })
         }
-        showActions(if (photo.transcriptStatus == TranscriptStatus.PENDING) "导出当前版本" else "导出留声照片", options)
+        showActions(if (photo.hasPendingTranscription) "导出当前版本" else "导出留声照片", options)
     }
 
     private fun saveDocument(uri: Uri?) {

@@ -7,12 +7,17 @@ import android.graphics.Color
 import android.os.Bundle
 import android.os.SystemClock
 import android.text.InputFilter
+import android.text.InputType
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.PopupWindow
+import android.widget.ScrollView
+import androidx.activity.OnBackPressedCallback
 import androidx.core.view.ViewCompat
 import androidx.core.view.isVisible
 import androidx.fragment.app.Fragment
@@ -21,14 +26,18 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.fragment.findNavController
+import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.widget.ViewPager2
+import com.google.android.material.checkbox.MaterialCheckBox
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.floatingactionbutton.FloatingActionButton
 import com.google.android.material.textfield.TextInputEditText
 import com.photophonograph.app.R
 import com.photophonograph.app.audio.PhotoPlayer
+import com.photophonograph.app.data.library.AudioTrack
 import com.photophonograph.app.data.library.LibraryPhoto
 import com.photophonograph.app.data.library.TranscriptStatus
+import com.photophonograph.app.data.library.nextTrackNumber
 import com.photophonograph.app.ui.EditorViewModel
 import com.photophonograph.app.ui.MainActivity
 import com.photophonograph.app.ui.common.accentColor
@@ -52,12 +61,18 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class PhotoViewerFragment : Fragment() {
+    private data class CaptionEdit(val box: CaptionBox, val photoId: String, val trackId: String?)
+
     private val model: EditorViewModel by activityViewModels()
     private var selectedId: String? = null
     private var selected: LibraryPhoto? = null
     private var player: PhotoPlayer? = null
     private var playbackDrag: PlaybackDrag? = null
     private var pageCallback: ViewPager2.OnPageChangeCallback? = null
+    private var activeTrackId: String? = null
+    private var captionEdit: CaptionEdit? = null
+    private var closeCaptionOnBack: OnBackPressedCallback? = null
+    private var captionSelection: PopupWindow? = null
 
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, state: Bundle?): View =
         ViewerView(requireContext())
@@ -66,12 +81,14 @@ class PhotoViewerFragment : Fragment() {
         val ui = view as ViewerView
         val scope = viewLifecycleOwner.lifecycleScope
         val host = requireActivity() as MainActivity
-        val adapter = PhotoPagerAdapter(model.library, scope)
+        val adapter = PhotoPagerAdapter(model.library, scope, model::hiddenCaptionNumbers, ::beginCaptionEdit)
         ui.pager.adapter = adapter
+        (ui.pager.getChildAt(0) as? RecyclerView)?.itemAnimator = null
         val importOrder = requireArguments().getStringArray(IMPORT_ORDER).orEmpty()
         val importedIds = importOrder.toHashSet()
         selectedId = savedInstanceState?.getString(PHOTO_ID) ?: requireArguments().getString(PHOTO_ID)
         selected = null
+        activeTrackId = savedInstanceState?.getString(ACTIVE_TRACK_ID)
         player = PhotoPlayer(model.library, scope, ::render, {
             playbackDrag = null
             render()
@@ -94,20 +111,26 @@ class PhotoViewerFragment : Fragment() {
         ui.previous.setOnClickListener { ui.pager.setCurrentItem(ui.pager.currentItem - 1, true) }
         ui.next.setOnClickListener { ui.pager.setCurrentItem(ui.pager.currentItem + 1, true) }
         ui.captions.setOnClickListener { model.toggleCaptions() }
+        ui.captions.setOnLongClickListener {
+            val photo = selected ?: return@setOnLongClickListener false
+            showCaptionSelection(photo, ui, adapter)
+        }
+        ui.cancelCaptionEdit.setOnClickListener { finishCaptionEdit(save = false) }
+        ui.saveCaptionEdit.setOnClickListener { finishCaptionEdit(save = true) }
+        closeCaptionOnBack = object : OnBackPressedCallback(false) {
+            override fun handleOnBackPressed() = finishCaptionEdit(save = false)
+        }.also { host.onBackPressedDispatcher.addCallback(viewLifecycleOwner, it) }
         ui.more.setOnClickListener { selected?.let { showPhotoActions(it, host) } }
         ui.record.setOnClickListener {
             val photo = selected ?: return@setOnClickListener
             if (model.recordingState.value?.since != null) model.stopRecording()
-            else if (photo.hasAudio && model.confirmRecordingOverwrite) {
-                MaterialAlertDialogBuilder(requireContext())
-                    .setTitle("覆盖现有录音？")
-                    .setMessage("新录音保存成功后会覆盖原录音和字幕。")
-                    .setNegativeButton("取消", null)
-                    .setPositiveButton("开始录音") { _, _ -> beginRecording(host, photo.id) }
-                    .show()
-            } else beginRecording(host, photo.id)
+            else chooseRecording(host, photo)
         }
-        ui.play.button.setOnClickListener { selected?.let { player?.toggle(it) } }
+        ui.play.button.setOnClickListener {
+            val photo = selected ?: return@setOnClickListener
+            if (player?.playing == true) currentTrack(photo)?.let { playTrack(photo, it) }
+            else chooseTrack("选择播放音轨", photo.tracks) { playTrack(photo, it) }
+        }
         ui.play.setDragListener(
             onStart = { startPlaybackDrag(it, ui.width / 2f) },
             onMove = { distance ->
@@ -146,6 +169,7 @@ class PhotoViewerFragment : Fragment() {
                 } }
                 launch { model.recordingState.collect { render() } }
                 launch { model.captionsVisible.collect { visible ->
+                    if (!visible) finishCaptionEdit(save = false)
                     updateCaptionButton(ui)
                     adapter.showCaptions(visible)
                 } }
@@ -159,28 +183,189 @@ class PhotoViewerFragment : Fragment() {
     }
 
     private fun select(photo: LibraryPhoto?) {
-        if (selected?.id != photo?.id || selected?.audioId != photo?.audioId) {
+        if (selected?.id != photo?.id) captionSelection?.dismiss()
+        if (photo?.id != selectedId || (activeTrackId != null && photo?.tracks.orEmpty().none { it.id == activeTrackId })) {
+            activeTrackId = null
             player?.release()
             playbackDrag = null
         }
         selected = photo
         if (photo != null) selectedId = photo.id
+        captionEdit?.let {
+            if (photo == null || it.photoId != photo.id || !photo.hasCaption(it.trackId)) {
+                finishCaptionEdit(save = false)
+            }
+        }
         render()
     }
 
-    private fun beginRecording(host: MainActivity, id: String) {
+    private fun currentTrack(photo: LibraryPhoto?): AudioTrack? {
+        val tracks = photo?.tracks.orEmpty()
+        return tracks.firstOrNull { it.id == activeTrackId } ?: tracks.firstOrNull()
+    }
+
+    private fun LibraryPhoto.hasCaption(trackId: String?) = if (trackId == null) {
+        !hasAudio && standaloneCaption.text.isNotBlank()
+    } else {
+        tracks.any { it.id == trackId && it.caption.text.isNotBlank() }
+    }
+
+    private fun playTrack(photo: LibraryPhoto, track: AudioTrack) {
+        val current = selected?.takeIf { it.id == photo.id } ?: return
+        if (current.tracks.none { it.id == track.id } || model.recordingState.value != null) return
+        activateTrack(track.id)
+        player?.toggle(photo.id, track.id)
+    }
+
+    private fun activateTrack(trackId: String) {
+        if (activeTrackId == trackId) return
+        player?.release()
+        playbackDrag = null
+        activeTrackId = trackId
+        render()
+    }
+
+    private fun chooseRecording(host: MainActivity, photo: LibraryPhoto) {
+        val tracks = photo.tracks
+        if (tracks.isEmpty()) {
+            beginRecording(host, photo.id, null)
+            return
+        }
+        val dialog = MaterialAlertDialogBuilder(requireContext())
+            .setTitle("再次录音")
+            .setNegativeButton("取消", null)
+        val overwrite = { chooseTrack("选择要覆盖的音轨", tracks) { beginRecording(host, photo.id, it.id) } }
+        if (tracks.nextTrackNumber() != null) {
+            dialog.setNeutralButton("覆盖音轨") { _, _ -> overwrite() }
+            dialog.setPositiveButton("新建音轨") { _, _ -> beginRecording(host, photo.id, null) }
+        } else {
+            dialog.setMessage("已达到 4 条音轨上限。")
+            dialog.setPositiveButton("覆盖音轨") { _, _ -> overwrite() }
+        }
+        dialog.show()
+    }
+
+    private fun chooseTrack(title: String, tracks: List<AudioTrack>, select: (AudioTrack) -> Unit) {
+        when (tracks.size) {
+            0 -> Unit
+            1 -> select(tracks.single())
+            else -> requireContext().showActions(title, tracks.map { track ->
+                track.displayName() to { select(track) }
+            }, singleLine = true)
+        }
+    }
+
+    private fun AudioTrack.displayName(): String {
+        val name = caption.title.trim().replace(Regex("\\s+"), " ").ifBlank {
+            recordedAt?.let { DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(it)) }
+                ?: "录音日期未知"
+        }
+        return "$number. $name"
+    }
+
+    private fun showCaptionSelection(photo: LibraryPhoto, anchor: View, adapter: PhotoPagerAdapter): Boolean {
+        val tracks = photo.tracks
+        val choices = if (tracks.isEmpty()) {
+            val caption = photo.standaloneCaption
+            if (caption.text.isBlank()) return false
+            listOf(STANDALONE_CAPTION_NUMBER to caption.title.ifBlank { "照片字幕" })
+        } else {
+            tracks.filter { it.caption.text.isNotBlank() }.map { it.number to it.displayName() }
+        }
+        if (choices.isEmpty()) return false
+        if (captionSelection != null) return true
+        val context = anchor.context
+        var hidden = model.hiddenCaptionNumbers(photo.id)
+        val rowHeight = context.dp(48)
+        val list = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            choices.forEach { (number, label) ->
+                val item = MaterialCheckBox(context).apply {
+                    text = label
+                    isSingleLine = true
+                    ellipsize = TextUtils.TruncateAt.END
+                    isChecked = number !in hidden
+                    setOnCheckedChangeListener { _, selected ->
+                        hidden = if (selected) hidden - number else hidden + number
+                        adapter.previewCaptions(photo.id, hidden)
+                    }
+                }
+                addView(item, LinearLayout.LayoutParams(-1, rowHeight))
+            }
+        }
+        val popup = PopupWindow(context).apply {
+            width = minOf(context.dp(328), (anchor.width - context.dp(24)).coerceAtLeast(1))
+            height = ViewGroup.LayoutParams.WRAP_CONTENT
+            isFocusable = true
+            isOutsideTouchable = true
+            inputMethodMode = PopupWindow.INPUT_METHOD_NOT_NEEDED
+            setBackgroundDrawable(context.rounded(paperColor, 18))
+            elevation = context.dp(8).toFloat()
+            setOnDismissListener {
+                captionSelection = null
+                adapter.previewCaptions(photo.id, null)
+            }
+        }
+        popup.contentView = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(context.dp(12), context.dp(4), context.dp(12), context.dp(8))
+            addView(LinearLayout(context).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                val title = context.label("选择显示的字幕", 16f, bold = true).apply {
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                }
+                addView(title, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(context.actionButton("完成") {
+                    model.saveCaptionSelection(photo.id, hidden)
+                    popup.dismiss()
+                }, LinearLayout.LayoutParams(-2, rowHeight))
+            }, LinearLayout.LayoutParams(-1, -2))
+            val maxListHeight = (anchor.height / 2 - context.dp(60)).coerceAtLeast(rowHeight)
+            addView(ScrollView(context).apply { addView(list) },
+                LinearLayout.LayoutParams(-1, minOf(rowHeight * choices.size, maxListHeight)))
+        }
+        captionSelection = popup
+        popup.showAtLocation(anchor, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, 0, context.dp(12))
+        adapter.previewCaptions(photo.id, hidden)
+        return true
+    }
+
+    private fun beginRecording(host: MainActivity, id: String, overwriteId: String?) {
+        if (selected?.id != id || model.recordingState.value != null) return
         playbackDrag = null
         player?.release()
         render()
-        host.requestRecording(id)
+        host.requestRecording(id, overwriteId)
+    }
+
+    private fun beginCaptionEdit(photoId: String, trackId: String?, box: CaptionBox) {
+        selected?.takeIf { it.id == photoId && it.hasCaption(trackId) } ?: return
+        if (captionEdit != null || model.recordingState.value != null || !box.beginEdit()) return
+        finishPlaybackDrag(commit = false, allowResume = false)
+        player?.pause()
+        captionEdit = CaptionEdit(box, photoId, trackId)
+        render()
+    }
+
+    private fun finishCaptionEdit(save: Boolean) {
+        val edit = captionEdit ?: return
+        captionEdit = null
+        edit.box.finishEdit(save)?.let { model.saveCaptionBounds(edit.photoId, edit.trackId, it) }
+        render()
     }
 
     private fun showPhotoActions(photo: LibraryPhoto, host: MainActivity) {
         val actions = buildList {
             add("文件详情" to { showFileDetails(photo.id) })
-            add("编辑字幕" to { editCaption(photo) })
+            add("编辑字幕" to {
+                if (photo.hasAudio) chooseTrack("选择要编辑字幕的音轨", photo.tracks) { editCaption(photo, it) }
+                else editCaption(photo, null)
+            })
             if (photo.hasAudio) {
-                add("重新转写" to { model.retryTranscription(photo.id) })
+                add("重新转写" to {
+                    chooseTrack("选择要重新转写的音轨", photo.tracks) { model.retryTranscription(photo.id, it.id) }
+                })
                 add("导出留声照片" to { host.exportChoices(photo) })
             }
             add("从相册移除" to { confirmRemoval(photo) })
@@ -202,18 +387,29 @@ class PhotoViewerFragment : Fragment() {
             val photo = details.photo
             val dateFormat = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.MEDIUM)
             fun date(value: Long?) = value?.let { dateFormat.format(Date(it)) } ?: "未知"
+            fun status(track: AudioTrack) = when (track.status) {
+                TranscriptStatus.PENDING -> "等待或正在转写"
+                TranscriptStatus.FAILED -> "未识别字幕"
+                else -> null
+            }
             val fields = buildList {
                 add("文件名\n" + photo.name)
                 add("文件大小\n" + context.formatFileBytes(details.fileBytes))
-                add("录音长度\n" + if (photo.hasAudio) audioTime(photo.durationMs) else "未录音")
-                add("录音时间\n" + if (photo.hasAudio) date(photo.recordedAt) else "未录音")
+                val tracks = photo.tracks
+                if (tracks.size <= 1) {
+                    val track = tracks.singleOrNull()
+                    add("录音长度\n" + (track?.let { audioTime(it.durationMs) } ?: "未录音"))
+                    add("录音时间\n" + (track?.let { date(it.recordedAt) } ?: "未录音"))
+                    track?.let(::status)?.let { add("字幕\n$it") }
+                } else {
+                    for (track in tracks) {
+                        val title = track.caption.title.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+                        val state = status(track)?.let { "\n$it" }.orEmpty()
+                        add("音轨 ${track.number}$title\n${audioTime(track.durationMs)} · ${date(track.recordedAt)}$state")
+                    }
+                }
                 add("照片拍摄时间\n" + date(details.photoTakenAt))
                 add("导入时间\n" + date(photo.createdAt))
-                when (photo.transcriptStatus) {
-                    TranscriptStatus.PENDING -> add("字幕\n等待或正在转写")
-                    TranscriptStatus.FAILED -> add("字幕\n未识别字幕")
-                    else -> Unit
-                }
                 photo.warning?.let { add(it) }
             }
             MaterialAlertDialogBuilder(context)
@@ -224,26 +420,43 @@ class PhotoViewerFragment : Fragment() {
         }
     }
 
-    private fun editCaption(photo: LibraryPhoto) {
+    private fun editCaption(photo: LibraryPhoto, track: AudioTrack?) {
         val context = requireContext()
+        val caption = track?.caption ?: photo.standaloneCaption
+        val title = TextInputEditText(context).apply {
+            hint = "字幕标题（选填）"
+            inputType = InputType.TYPE_CLASS_TEXT
+            isSingleLine = true
+            filters = arrayOf(InputFilter.LengthFilter(120))
+            setText(caption.title)
+        }
         val input = TextInputEditText(context).apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
             minLines = 4
             maxLines = 10
             gravity = Gravity.TOP or Gravity.START
             hint = "输入照片字幕"
             filters = arrayOf(InputFilter.LengthFilter(20_000))
-            setText(photo.transcript)
+            setText(caption.text)
             setSelection(text?.length ?: 0)
         }
-        val padded = FrameLayout(context).apply {
+        val padded = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
             setPadding(context.dp(22), context.dp(8), context.dp(22), 0)
-            addView(input, FrameLayout.LayoutParams(-1, -2))
+            addView(title, LinearLayout.LayoutParams(-1, -2))
+            addView(input, LinearLayout.LayoutParams(-1, -2))
         }
+        val initialText = input.text.toString()
+        val initialTitle = title.text.toString()
         MaterialAlertDialogBuilder(context)
             .setTitle("编辑字幕")
             .setView(padded)
             .setNegativeButton("取消", null)
-            .setPositiveButton("保存") { _, _ -> model.editTranscript(photo.id, input.text.toString().trim()) }
+            .setPositiveButton("保存") { _, _ ->
+                val editedText = input.text.toString().takeUnless { it == initialText }?.trim()
+                val editedTitle = title.text.toString().takeUnless { it == initialTitle }?.trim() ?: caption.title
+                model.editTranscript(photo.id, track?.id, editedText, editedTitle)
+            }
             .show()
     }
 
@@ -263,6 +476,9 @@ class PhotoViewerFragment : Fragment() {
         val recording = model.recordingState.value
         val active = recording?.photoId == photo?.id && recording != null
         val capturing = active && recording?.since != null
+        val editing = captionEdit != null
+        ui.showCaptionControls(editing)
+        closeCaptionOnBack?.isEnabled = editing
         val count = ui.pager.adapter?.itemCount ?: 0
         val position = ui.pager.currentItem
         ui.position.text = if (count > 0) (position + 1).toString() + " / " + count else ""
@@ -272,21 +488,24 @@ class PhotoViewerFragment : Fragment() {
         ui.next.isEnabled = position < count - 1 && !capturing
         ui.previous.alpha = if (ui.previous.isEnabled) 1f else 0.35f
         ui.next.alpha = if (ui.next.isEnabled) 1f else 0.35f
-        ui.pager.isUserInputEnabled = !capturing
+        ui.pager.isUserInputEnabled = !capturing && !editing
         ui.more.isEnabled = photo != null && !active
         updateCaptionButton(ui)
-        ui.record.isVisible = photo != null
+        ui.record.isVisible = photo != null && !editing
         ui.record.isEnabled = photo != null && (recording == null || capturing)
         ui.record.contentDescription = if (capturing) "停止录音" else "录音"
         ui.record.setImageResource(if (capturing) R.drawable.ic_stop else R.drawable.ic_mic)
         ui.record.backgroundTintList = ColorStateList.valueOf(if (capturing) 0xFFAD392A.toInt() else accentColor)
-        ui.play.isVisible = photo?.hasAudio == true && !capturing
+        ui.play.isVisible = photo?.hasAudio == true && !capturing && !editing
         ui.play.button.isEnabled = !active && player?.loading != true
         updateTime(ui)
     }
 
     private fun updateCaptionButton(ui: ViewerView) {
-        val available = !selected?.transcript.isNullOrBlank()
+        val available = selected?.let { photo ->
+            if (photo.hasAudio) photo.tracks.any { it.caption.text.isNotBlank() }
+            else photo.standaloneCaption.text.isNotBlank()
+        } == true
         val checked = available && model.captionsVisible.value
         // MaterialButton only updates its checked state while enabled.
         if (available) ui.captions.isEnabled = true
@@ -302,9 +521,12 @@ class PhotoViewerFragment : Fragment() {
     private fun startPlaybackDrag(direction: PlaybackDirection, horizontalSpan: Float) {
         val audio = player ?: return
         val photo = selected ?: return
-        if (!photo.hasAudio || audio.loading || photo.durationMs <= 0) return
+        val track = currentTrack(photo) ?: return
+        if (audio.loading || track.durationMs <= 0 || (photo.tracks.size > 1 && activeTrackId == null)) return
+        activateTrack(track.id)
+        val duration = track.durationMs
         val rate = model.seekSpeed
-        val drag = PlaybackDrag(direction, audio.position.coerceIn(0, photo.durationMs), audio.playing, photo.durationMs,
+        val drag = PlaybackDrag(direction, audio.position.coerceIn(0, duration), audio.playing, duration,
             SystemClock.elapsedRealtime(), rate, horizontalSpan.coerceAtLeast(1f))
         playbackDrag = drag
         when (direction) {
@@ -326,16 +548,17 @@ class PhotoViewerFragment : Fragment() {
     private fun finishPlaybackDrag(commit: Boolean, allowResume: Boolean = true) {
         val drag = playbackDrag ?: return
         val photo = selected ?: return
+        val track = currentTrack(photo) ?: return
         val audio = player ?: return
         playbackDrag = null
         if (!commit && drag.direction == PlaybackDirection.HORIZONTAL) {
             render()
             return
         }
-        val target = if (commit) dragPosition(drag, photo.durationMs, SystemClock.elapsedRealtime())
+        val target = if (commit) dragPosition(drag, track.durationMs, SystemClock.elapsedRealtime())
             else drag.startPosition
-        val resume = allowResume && drag.wasPlaying && target < photo.durationMs
-        audio.jump(photo, target, resume)
+        val resume = allowResume && drag.wasPlaying && target < track.durationMs
+        audio.jump(photo.id, track.id, target, resume)
     }
 
     private fun updateTime(ui: ViewerView) {
@@ -347,7 +570,8 @@ class PhotoViewerFragment : Fragment() {
             ui.play.progress = null
             return
         }
-        val duration = selected?.durationMs ?: 0
+        val photo = selected
+        val duration = currentTrack(photo)?.durationMs ?: 0
         val drag = playbackDrag
         val position = drag?.let { dragPosition(it, duration, now) } ?: player?.position ?: 0
         val playing = player?.playing == true
@@ -355,6 +579,7 @@ class PhotoViewerFragment : Fragment() {
             playing -> "暂停 " + audioTime(position)
             drag != null -> "定位 " + audioTime(position)
             player?.loading == true -> "加载中…"
+            (photo?.tracks?.size ?: 0) > 1 -> "播放"
             else -> "播放 " + audioTime(duration)
         }
         if (ui.play.button.text != label) ui.play.button.text = label
@@ -363,6 +588,7 @@ class PhotoViewerFragment : Fragment() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString(PHOTO_ID, selectedId)
+        outState.putString(ACTIVE_TRACK_ID, activeTrackId)
         super.onSaveInstanceState(outState)
     }
 
@@ -375,6 +601,10 @@ class PhotoViewerFragment : Fragment() {
 
     override fun onDestroyView() {
         val ui = view as? ViewerView
+        captionSelection?.dismiss()
+        captionEdit?.box?.finishEdit(save = false)
+        captionEdit = null
+        closeCaptionOnBack = null
         pageCallback?.let { ui?.pager?.unregisterOnPageChangeCallback(it) }
         ui?.pager?.adapter = null
         pageCallback = null
@@ -387,6 +617,7 @@ class PhotoViewerFragment : Fragment() {
     companion object {
         internal const val PHOTO_ID = "photoId"
         internal const val IMPORT_ORDER = "importOrder"
+        private const val ACTIVE_TRACK_ID = "activeTrackId"
     }
 }
 
@@ -428,17 +659,25 @@ internal class ViewerView(context: Context) : FrameLayout(context) {
         size = FloatingActionButton.SIZE_NORMAL
     }
     val play = FloatingPlayback(context)
+    val cancelCaptionEdit = context.actionButton("取消") {}
+    val saveCaptionEdit = context.actionButton("完成") {}
+    private val regularControls = if (landscape) sideControls() else toolbar()
+    private val editControls = captionControls().apply { isVisible = false }
 
     init {
         setBackgroundColor(paperColor)
+        val controls = FrameLayout(context).apply {
+            addView(regularControls, LayoutParams(-1, -2))
+            addView(editControls, LayoutParams(-1, -2))
+        }
         addView(LinearLayout(context).apply {
             if (landscape) {
                 orientation = LinearLayout.HORIZONTAL
-                addView(sideControls(), LinearLayout.LayoutParams(context.dp(144), -1))
+                addView(controls, LinearLayout.LayoutParams(context.dp(144), -1))
                 addView(pager, LinearLayout.LayoutParams(0, -1, 1f))
             } else {
                 orientation = LinearLayout.VERTICAL
-                addView(toolbar(), LinearLayout.LayoutParams(-1, -2))
+                addView(controls, LinearLayout.LayoutParams(-1, -2))
                 addView(pager, LinearLayout.LayoutParams(-1, 0, 1f))
             }
         }, LayoutParams(-1, -1))
@@ -453,6 +692,22 @@ internal class ViewerView(context: Context) : FrameLayout(context) {
             bottomMargin = context.dp(82)
             marginEnd = context.dp(16)
         })
+    }
+
+    fun showCaptionControls(editing: Boolean) {
+        regularControls.isVisible = !editing
+        editControls.isVisible = editing
+    }
+
+    private fun captionControls() = LinearLayout(context).apply {
+        orientation = if (landscape) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER
+        setPadding(context.dp(4), context.dp(3), context.dp(4), context.dp(3))
+        val instructions = context.label("拖动字幕或边缘", 14f).apply { gravity = Gravity.CENTER }
+        addView(cancelCaptionEdit, LinearLayout.LayoutParams(-2, target))
+        if (landscape) addView(instructions, LinearLayout.LayoutParams(-1, target))
+        else addView(instructions, LinearLayout.LayoutParams(0, target, 1f))
+        addView(saveCaptionEdit, LinearLayout.LayoutParams(-2, target))
     }
 
     private fun toolbar() = LinearLayout(context).apply {

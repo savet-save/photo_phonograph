@@ -2,35 +2,38 @@ package com.photophonograph.app.ui.viewer
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.Color
+import android.graphics.Rect
 import android.view.Gravity
-import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
-import android.widget.ScrollView
 import androidx.core.view.isVisible
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
-import com.photophonograph.app.R
 import com.photophonograph.app.data.library.LibraryPhoto
+import com.photophonograph.app.data.library.PhotoCaption
 import com.photophonograph.app.data.library.PhotoLibrary
 import com.photophonograph.app.ui.common.PhotoDiff
 import com.photophonograph.app.ui.common.dp
-import com.photophonograph.app.ui.common.label
-import com.photophonograph.app.ui.common.rounded
 import com.photophonograph.app.ui.common.viewerColor
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlin.math.abs
+
+internal const val STANDALONE_CAPTION_NUMBER = 0
 
 internal class PhotoPagerAdapter(
     private val library: PhotoLibrary,
     private val scope: CoroutineScope,
+    private val hiddenCaptionNumbers: (String) -> Set<Int>,
+    private val editCaption: (String, String?, CaptionBox) -> Unit,
 ) : ListAdapter<LibraryPhoto, PhotoPagerAdapter.Page>(PhotoDiff) {
+    private data class CaptionPreview(val photoId: String, val hidden: Set<Int>)
+
     private val attachedPages = mutableSetOf<Page>()
     private var captionsVisible = false
-
+    private var preview: CaptionPreview? = null
     fun resetZoom(photoId: String) {
         attachedPages.firstOrNull { it.id == photoId }?.view?.photo?.resetZoom()
     }
@@ -41,13 +44,24 @@ internal class PhotoPagerAdapter(
         notifyItemRangeChanged(0, itemCount, CaptionVisibility)
     }
 
+    fun previewCaptions(photoId: String, hidden: Set<Int>?) {
+        preview = hidden?.let { CaptionPreview(photoId, it) }
+        attachedPages.forEach { page ->
+            page.entry?.takeIf { it.id == photoId }?.let { bindCaption(page, it) }
+        }
+    }
+
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) = Page(PhotoPageView(parent.context).apply {
         layoutParams = ViewGroup.LayoutParams(-1, -1)
-    })
+    }).also { page ->
+        page.view.onEditCaption = { trackId, box -> page.entry?.let { editCaption(it.id, trackId, box) } }
+    }
 
     override fun onBindViewHolder(holder: Page, position: Int) {
         val photo = getItem(position)
-        holder.view.setCaption(photo.transcript, captionsVisible)
+        if (holder.entry?.id != photo.id) holder.view.setCaptions(emptyMap(), enabled = false)
+        holder.entry = photo
+        bindCaption(holder, photo)
         holder.view.photo.contentDescription = photo.name
         if (holder.id == photo.id) return
         holder.request?.cancel()
@@ -64,7 +78,7 @@ internal class PhotoPagerAdapter(
 
     override fun onBindViewHolder(holder: Page, position: Int, payloads: MutableList<Any>) {
         if (payloads.isNotEmpty() && payloads.all { it == CaptionVisibility }) {
-            holder.view.setCaption(getItem(position).transcript, captionsVisible)
+            bindCaption(holder, getItem(position))
         } else {
             super.onBindViewHolder(holder, position, payloads)
         }
@@ -73,6 +87,8 @@ internal class PhotoPagerAdapter(
     override fun onViewRecycled(holder: Page) {
         holder.request?.cancel()
         holder.id = null
+        holder.entry = null
+        holder.view.setCaptions(emptyMap(), enabled = false)
         holder.view.setPhoto(null)
         super.onViewRecycled(holder)
     }
@@ -80,6 +96,7 @@ internal class PhotoPagerAdapter(
     override fun onViewAttachedToWindow(holder: Page) {
         super.onViewAttachedToWindow(holder)
         attachedPages += holder
+        holder.entry?.let { bindCaption(holder, it) }
     }
 
     override fun onViewDetachedFromWindow(holder: Page) {
@@ -91,6 +108,19 @@ internal class PhotoPagerAdapter(
     internal class Page(val view: PhotoPageView) : RecyclerView.ViewHolder(view) {
         var request: Job? = null
         var id: String? = null
+        var entry: LibraryPhoto? = null
+    }
+
+    private fun bindCaption(page: Page, photo: LibraryPhoto) {
+        val draft = preview?.takeIf { it.photoId == photo.id }
+        val hidden = draft?.hidden ?: hiddenCaptionNumbers(photo.id)
+        val tracks = photo.tracks
+        val captions: Map<String?, PhotoCaption> = if (tracks.isEmpty()) {
+            if (STANDALONE_CAPTION_NUMBER in hidden) emptyMap() else mapOf(null to photo.standaloneCaption)
+        } else {
+            tracks.filterNot { it.number in hidden }.associate { it.id to it.caption }
+        }
+        page.view.setCaptions(captions, captionsVisible || draft != null)
     }
 
     private data object CaptionVisibility
@@ -98,77 +128,81 @@ internal class PhotoPagerAdapter(
 
 internal class PhotoPageView(context: Context) : FrameLayout(context) {
     val photo = ZoomPhotoView(context)
-    private val caption = context.label("", 16f, Color.WHITE).apply {
-        gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-        setLineSpacing(context.dp(4).toFloat(), 1.16f)
-        setPadding(context.dp(15), context.dp(10), context.dp(15), context.dp(10))
-    }
-    private val overlay = CaptionScroll(context).apply {
-        id = R.id.caption_overlay
-        background = context.rounded(0xE8212724.toInt(), 14)
-        clipToOutline = true
-        overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
-        isVisible = false
-        addView(caption, FrameLayout.LayoutParams(-1, -2))
-    }
+    var onEditCaption: (String?, CaptionBox) -> Unit = { _, _ -> }
+    private var boxes = emptyMap<String?, CaptionBox>()
+    private val captionGap = context.dp(6)
     private var bitmap: Bitmap? = null
-    private var captionsVisible = false
 
     init {
         setBackgroundColor(viewerColor)
         addView(photo, LayoutParams(-1, -1))
-        addView(overlay, LayoutParams(-1, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
     }
 
     fun setPhoto(value: Bitmap?) {
         bitmap = value
         photo.showPhoto(value)
-        positionCaption()
+        requestLayout()
     }
 
-    fun setCaption(text: String, visible: Boolean) {
-        if (caption.text.toString() != text) {
-            caption.text = text
-            overlay.scrollTo(0, 0)
+    fun setCaptions(captions: Map<String?, PhotoCaption>, enabled: Boolean) {
+        val visible = captions.filterValues { it.text.isNotBlank() }
+        (boxes.keys - visible.keys).forEach { trackId -> removeView(boxes.getValue(trackId)) }
+        boxes = visible.mapValues { (trackId, caption) ->
+            val box = boxes[trackId] ?: CaptionBox(context).also {
+                it.onEdit = { onEditCaption(trackId, it) }
+                addView(it, LayoutParams(0, -2, Gravity.TOP or Gravity.LEFT))
+            }
+            box.apply { show(caption.text, caption.bounds, enabled) }
         }
-        if (!captionsVisible && visible) overlay.scrollTo(0, 0)
-        captionsVisible = visible
-        positionCaption()
     }
 
-    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        super.onSizeChanged(w, h, oldw, oldh)
-        positionCaption()
-    }
-
-    private fun positionCaption() {
-        val value = bitmap
-        overlay.isVisible = value != null && captionsVisible && caption.text.isNotBlank() && width > 0 && height > 0
-        if (!overlay.isVisible || value == null) return
-        val scale = minOf(width.toFloat() / value.width, height.toFloat() / value.height)
-        val imageWidth = (value.width * scale).toInt()
-        val imageHeight = (value.height * scale).toInt()
-        val inset = minOf(context.dp(12), imageWidth / 10, imageHeight / 10)
-        val capHeight = minOf((imageHeight * 0.6).toInt(), imageHeight - inset * 2).coerceAtLeast(1)
-        val captionTop = (height - imageHeight) / 2 + inset
-        overlay.maxHeight = capHeight
-        overlay.layoutParams = LayoutParams(
-            (imageWidth - inset * 2).coerceIn(1, context.dp(560)), -2,
-            Gravity.TOP or Gravity.CENTER_HORIZONTAL,
-        ).apply { topMargin = captionTop }
-        // Long captions use a start-aligned reading column with the same padding as short lyrics.
-        val available = (overlay.layoutParams.width - context.dp(30)).coerceAtLeast(1)
-        val singleLine = caption.paint.measureText(caption.text.toString()) <= available && '\n' !in caption.text
-        caption.gravity = Gravity.TOP or if (singleLine) Gravity.CENTER_HORIZONTAL else Gravity.START
-    }
-
-    private class CaptionScroll(context: Context) : ScrollView(context) {
-        var maxHeight = 1
-        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-            val limit = MeasureSpec.getSize(heightMeasureSpec)
-            val height = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED) maxHeight
-                else minOf(limit, maxHeight)
-            super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(height, MeasureSpec.AT_MOST))
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val width = MeasureSpec.getSize(widthMeasureSpec)
+        val height = MeasureSpec.getSize(heightMeasureSpec)
+        val editing = boxes.values.firstOrNull(CaptionBox::isEditing)
+        if (editing != null) {
+            // Keep neighboring captions in place while the user drags the selected one.
+            editing.place(bitmap, width, height)
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            return
         }
+        boxes.values.forEach { it.place(bitmap, width, height) }
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+
+        val visible = boxes.values.filter { it.isVisible }.sortedByDescending(CaptionBox::hasSavedBounds)
+        if (visible.size < 2 || positionCaptions(visible)) return
+
+        // Limit long captions to their share of the viewport when their measured heights cannot fit.
+        val areaHeight = visible.first().areaHeight
+        val gap = minOf(captionGap, areaHeight / (visible.size * 2))
+        val maxHeight = ((areaHeight - gap * (visible.size - 1)) / visible.size).coerceAtLeast(1)
+        visible.forEach { it.limitDisplayHeight(maxHeight) }
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        val stackedHeight = visible.sumOf { it.measuredHeight } + gap * (visible.size - 1)
+        var top = visible.minOf { it.measuredFrame().top }.coerceAtMost((areaHeight - stackedHeight).coerceAtLeast(0))
+        visible.forEach { box ->
+            box.positionAt(top)
+            top += box.measuredHeight + gap
+        }
+    }
+
+    private fun positionCaptions(boxes: List<CaptionBox>): Boolean {
+        val placed = mutableListOf<Rect>()
+        for (box in boxes) {
+            val rect = box.measuredFrame()
+            val rows = placed.filter { rect.left < it.right && rect.right > it.left }
+            val candidates = listOf(rect.top) + rows.flatMap {
+                listOf(it.bottom + captionGap, it.top - rect.height() - captionGap)
+            }
+            val top = candidates.filter { y ->
+                y >= 0 && y + rect.height() <= box.areaHeight && rows.all {
+                    y + rect.height() + captionGap <= it.top || y >= it.bottom + captionGap
+                }
+            }.minByOrNull { abs(it - rect.top) } ?: return false
+            rect.offsetTo(rect.left, top)
+            placed += rect
+        }
+        boxes.zip(placed).forEach { (box, rect) -> box.positionAt(rect.top) }
+        return true
     }
 }

@@ -22,10 +22,10 @@ class PhotoProcessingWorker(context: Context, params: WorkerParameters) : Corout
         try {
             app.recognitionLock.withLock {
                 val photo = library.pendingPhoto(id, request) ?: return Result.success()
-                val audioId = photo.audioId
-                if (photo.transcriptStatus == TranscriptStatus.PENDING && audioId != null) {
+                for (track in photo.tracks.filter { it.status == TranscriptStatus.PENDING }) {
+                    if (library.pendingPhoto(id, request) == null) return Result.success()
                     val transcript = try {
-                        library.openAudio(id, audioId).use { recording ->
+                        library.openAudio(id, track.id).use { recording ->
                             withContext(Dispatchers.Default) {
                                 MandarinRecognizer(app.assets).transcribe(recording.file) { ensureActive() }
                             }.replace(unknownWord, "").trim().takeIf { text -> text.any(Char::isLetterOrDigit) }
@@ -39,7 +39,7 @@ class PhotoProcessingWorker(context: Context, params: WorkerParameters) : Corout
                         Log.w("PhotoPhonograph", "Unable to load offline transcription", error)
                         null
                     }
-                    library.saveTranscription(id, request, transcript)
+                    library.saveTranscription(id, request, track.id, transcript)
                 }
             }
             library.archive(id, request)

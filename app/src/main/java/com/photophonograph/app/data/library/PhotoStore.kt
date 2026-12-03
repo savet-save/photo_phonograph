@@ -22,9 +22,9 @@ import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.time.format.ResolverStyle
+import java.util.UUID
+import org.json.JSONException
 import org.json.JSONObject
-
-internal enum class TranscriptStatus { PENDING, RECOGNIZED, EDITED, FAILED }
 
 internal data class PhotoDraft(
     val directory: File,
@@ -32,13 +32,9 @@ internal data class PhotoDraft(
     val format: PhotoFormat,
     val preview: Bitmap,
     val name: String,
-    val audio: File? = null,
-    val durationMs: Long = 0,
-    val transcript: String = "",
-    val transcriptStatus: TranscriptStatus = TranscriptStatus.PENDING,
+    val recordings: List<TrackRecording> = emptyList(),
     val warning: String? = null,
     val photoTakenAt: Long? = null,
-    val recordedAt: Long? = null,
 ) {
     fun exportName() = "${name.substringBeforeLast('.', name)}-留声.${format.extension}"
 }
@@ -93,57 +89,89 @@ internal class PhotoStore(private val context: Context) {
         val draft = PhotoDraft(directory, opened.image, opened.format, decode(opened.image, 1600), name,
             warning = opened.warning, photoTakenAt = photoTakenAt(opened.image))
         val payload = opened.payload ?: return draft
-        val duration = try {
-            Audio.durationMs(payload.audio)
-        } catch (_: Exception) {
-            payload.audio.delete()
-            return draft.copy(warning = "录音无法播放，已打开原图")
+        val manifest = readJson(payload.manifest)
+        val captions = readJson(payload.transcript)
+        var missingCaption = false
+        val recordings = payload.audio.mapNotNull { (number, audio) ->
+            val duration = try {
+                Audio.durationMs(audio)
+            } catch (_: Exception) {
+                audio.delete()
+                return@mapNotNull null
+            }
+            val info = manifest?.forTrack(number)
+            val caption = try {
+                captions?.forTrack(number)?.let(PhotoCaption::fromJson)
+            } catch (_: JSONException) {
+                null
+            }
+            if (caption == null || info == null) missingCaption = true
+            val status = if (caption == null) TranscriptStatus.PENDING
+                else TranscriptStatus.fromJson(info?.optString("transcriptStatus").orEmpty())
+            val track = AudioTrack(
+                UUID.randomUUID().toString(), number, duration, info?.optLong("recordedAt")?.takeIf { it > 0 },
+                status, caption ?: PhotoCaption(),
+            )
+            TrackRecording(track, audio)
         }
-        return try {
-            val manifest = JSONObject(payload.manifest.toString(Charsets.UTF_8))
-            val transcript = JSONObject(payload.transcript.toString(Charsets.UTF_8)).getString("text")
-            val state = manifest.getString("transcriptStatus")
-            val status = TranscriptStatus.entries.firstOrNull { it.name.lowercase() == state } ?: TranscriptStatus.PENDING
-            draft.copy(audio = payload.audio, durationMs = duration, transcript = transcript, transcriptStatus = status,
-                photoTakenAt = manifest.optLong("photoTakenAt", Long.MIN_VALUE).takeUnless { it == Long.MIN_VALUE }
-                    ?: draft.photoTakenAt,
-                recordedAt = manifest.optLong("recordedAt", 0L).takeIf { it > 0 })
-        } catch (_: org.json.JSONException) {
-            draft.copy(audio = payload.audio, durationMs = duration, warning = "字幕无法读取，录音仍可播放")
-        }
+        return draft.copy(
+            recordings = recordings,
+            photoTakenAt = manifest?.optLong("photoTakenAt", Long.MIN_VALUE)?.takeUnless { it == Long.MIN_VALUE }
+                ?: draft.photoTakenAt,
+            warning = when {
+                recordings.isEmpty() -> "录音无法播放，已打开原图"
+                recordings.size < payload.audio.size -> "部分录音无法播放"
+                missingCaption -> "字幕无法读取，录音仍可播放"
+                else -> draft.warning
+            },
+        )
     }
 
-    fun stage(draft: PhotoDraft, destination: File) = stage(
-        draft.image, draft.audio ?: throw IOException("请先录音"), draft.transcript,
-        draft.transcriptStatus, draft.durationMs, destination, draft.photoTakenAt, draft.recordedAt,
-    )
+    private fun readJson(data: ByteArray) = try {
+        JSONObject(data.toString(Charsets.UTF_8))
+    } catch (_: JSONException) {
+        null
+    }
+
+    private fun JSONObject.forTrack(number: Int): JSONObject? {
+        val tracks = optJSONObject("tracks") ?: return takeIf { number == 1 }
+        return tracks.optJSONObject(number.toString())
+    }
 
     fun stage(
         image: File,
-        audio: File,
-        text: String,
-        status: TranscriptStatus,
-        durationMs: Long,
+        recordings: List<TrackRecording>,
         destination: File,
         photoTakenAt: Long?,
-        recordedAt: Long?,
     ) {
-        val transcript = JSONObject()
-            .put("text", text)
-            .put("language", "zh-CN")
-            .put("position", "top")
-        val manifest = JSONObject()
-            .put("durationMs", durationMs)
-            .put("transcriptStatus", status.name.lowercase())
-            .put("photoTakenAt", photoTakenAt)
-            .put("recordedAt", recordedAt)
+        if (recordings.isEmpty()) throw IOException("请先录音")
+        val first = recordings.first().track
+        val (transcript, manifest) = if (recordings.size == 1 && first.number == 1) {
+            first.caption.toJson().put("language", "zh-CN").put("position", "top") to trackManifest(first)
+        } else {
+            val captions = JSONObject()
+            val tracks = JSONObject()
+            recordings.forEach { (track, _) ->
+                val number = track.number.toString()
+                captions.put(number, track.caption.toJson())
+                tracks.put(number, trackManifest(track))
+            }
+            JSONObject().put("language", "zh-CN").put("tracks", captions) to JSONObject().put("tracks", tracks)
+        }
+        manifest.put("photoTakenAt", photoTakenAt)
         PhotoContainer.write(
             image,
-            PhotoContainer.Payload(audio, transcript.toString().toByteArray(), manifest.toString().toByteArray()),
+            PhotoContainer.Payload(recordings.associate { it.track.number to it.audio },
+                transcript.toString().toByteArray(), manifest.toString().toByteArray()),
             destination,
         )
         PhotoContainer.verify(destination)
     }
+
+    private fun trackManifest(track: AudioTrack) = JSONObject()
+        .put("durationMs", track.durationMs)
+        .put("transcriptStatus", track.status.name.lowercase())
+        .put("recordedAt", track.recordedAt)
 
     fun saveToGallery(file: File, draft: PhotoDraft): Uri = saveToGallery(file, draft.format, draft.exportName())
 

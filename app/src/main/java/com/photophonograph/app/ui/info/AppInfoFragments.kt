@@ -23,7 +23,6 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.fragment.findNavController
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
-import com.google.android.material.materialswitch.MaterialSwitch
 import com.photophonograph.app.PhotoApp
 import com.photophonograph.app.R
 import com.photophonograph.app.audio.DEFAULT_SEEK_SPEED
@@ -52,18 +51,7 @@ class SettingsFragment : Fragment() {
         val cache = (requireActivity().application as PhotoApp).cache
         val scope = viewLifecycleOwner.lifecycleScope
 
-        page.heading("录音")
-        page.body.addView(MaterialSwitch(context).apply {
-            id = R.id.confirm_overwrite
-            text = "重录前确认覆盖"
-            setTextColor(inkColor)
-            minHeight = context.dp(48)
-            isChecked = model.confirmRecordingOverwrite
-            setOnCheckedChangeListener { _, enabled -> model.setConfirmRecordingOverwrite(enabled) }
-        }, LinearLayout.LayoutParams(-1, -2))
-        page.body.addView(context.label("再次录音时，先确认是否覆盖已有录音和字幕。", 14f, mutedColor))
-
-        page.heading("播放", topMargin = 28)
+        page.heading("播放")
         val speeds = listOf(1.5f, DEFAULT_SEEK_SPEED, 3f, 4f)
         fun speedLabel(speed: Float) = speed.toString().removeSuffix(".0") + "x"
         fun speedTitle() = "快进／快退速度 · " + speedLabel(model.seekSpeed)

@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.text.TextUtils
 import android.view.View
 import android.widget.ImageButton
 import android.widget.LinearLayout
@@ -42,9 +43,11 @@ internal fun Context.label(value: String, size: Float, color: Int = inkColor, bo
         if (bold) setTypeface(typeface, Typeface.BOLD)
     }
 
-internal fun View.applySystemInsets() {
+internal fun View.applySystemInsets(includeSystemBars: Boolean) {
+    val insetTypes = WindowInsetsCompat.Type.displayCutout() or
+        (if (includeSystemBars) WindowInsetsCompat.Type.systemBars() else 0)
     ViewCompat.setOnApplyWindowInsetsListener(this) { view, insets ->
-        val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+        val safe = insets.getInsets(insetTypes)
         view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
         insets
     }
@@ -75,7 +78,7 @@ internal fun Context.iconButton(icon: Int, description: String, foreground: Int,
         setOnClickListener { click() }
     }
 
-internal fun Context.showActions(title: String, actions: List<Pair<String, () -> Unit>>) {
+internal fun Context.showActions(title: String, actions: List<Pair<String, () -> Unit>>, singleLine: Boolean = false) {
     val dialog = BottomSheetDialog(this)
     val column = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
@@ -85,6 +88,11 @@ internal fun Context.showActions(title: String, actions: List<Pair<String, () ->
             addView(actionButton(name) {
                 dialog.dismiss()
                 action()
+            }.apply {
+                if (singleLine) {
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                }
             }, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(8) })
         }
     }
@@ -94,9 +102,16 @@ internal fun Context.showActions(title: String, actions: List<Pair<String, () ->
     dialog.show()
 }
 
-internal fun LibraryPhoto.audioSummary() = when {
-    !hasAudio -> "未录音"
-    transcriptStatus == TranscriptStatus.PENDING -> audioTime(durationMs) + " · 待转写"
-    transcriptStatus == TranscriptStatus.FAILED -> audioTime(durationMs) + " · 未识别字幕"
-    else -> audioTime(durationMs)
+internal fun LibraryPhoto.audioSummary(): String {
+    val tracks = tracks
+    val summary = when (tracks.size) {
+        0 -> return "未录音"
+        1 -> audioTime(tracks.single().durationMs)
+        else -> "${tracks.size} 条音轨"
+    }
+    return when {
+        tracks.any { it.status == TranscriptStatus.PENDING } -> "$summary · 待转写"
+        tracks.all { it.status == TranscriptStatus.FAILED } -> "$summary · 未识别字幕"
+        else -> summary
+    }
 }

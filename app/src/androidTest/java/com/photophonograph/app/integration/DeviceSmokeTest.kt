@@ -5,6 +5,8 @@ import android.app.Instrumentation
 import android.content.ClipData
 import android.content.ComponentName
 import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.database.sqlite.SQLiteDatabase
 import android.graphics.Bitmap
@@ -32,7 +34,11 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.content.FileProvider
+import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -42,19 +48,23 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.google.android.material.button.MaterialButton
-import com.google.android.material.materialswitch.MaterialSwitch
 import com.k2fsa.sherpa.onnx.WaveReader
 import com.photophonograph.app.PhotoApp
 import com.photophonograph.app.R
 import com.photophonograph.app.audio.Audio
 import com.photophonograph.app.audio.MandarinRecognizer
+import com.photophonograph.app.data.library.AudioTrack
+import com.photophonograph.app.data.library.CaptionBounds
 import com.photophonograph.app.data.library.LibraryDatabase
 import com.photophonograph.app.data.library.LibraryPhoto
+import com.photophonograph.app.data.library.PhotoCaption
 import com.photophonograph.app.data.library.PhotoStore
 import com.photophonograph.app.data.library.TranscriptStatus
+import com.photophonograph.app.data.library.TrackRecording
 import com.photophonograph.app.data.photo.PhotoContainer
 import com.photophonograph.app.data.photo.PhotoFormat
 import com.photophonograph.app.data.photo.StaticPhoto
+import com.photophonograph.app.ui.EditorViewModel
 import com.photophonograph.app.ui.MainActivity
 import com.photophonograph.app.ui.album.LibraryFragment
 import com.photophonograph.app.ui.camera.CameraActivity
@@ -68,10 +78,13 @@ import com.photophonograph.app.ui.viewer.ViewerView
 import com.photophonograph.app.ui.viewer.ZoomPhotoView
 import com.photophonograph.app.utils.audioTime
 import java.io.File
+import java.io.IOException
 import java.io.RandomAccessFile
 import java.nio.ByteOrder
 import java.nio.file.Files
+import java.text.DateFormat
 import java.time.Instant
+import java.util.Date
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
@@ -140,7 +153,9 @@ class DeviceSmokeTest {
             writeBytes(ByteArray(256 * 1024).also { java.util.Random(42).nextBytes(it) })
         }
         val transcript = """{"text":"一张照片，一段声音"}""".toByteArray()
-        val payload = PhotoContainer.Payload(audio, transcript, """{"durationMs":13000,"transcriptStatus":"edited"}""".toByteArray())
+        val payload = PhotoContainer.Payload(
+            mapOf(1 to audio), transcript, """{"durationMs":13000,"transcriptStatus":"edited"}""".toByteArray(),
+        )
         val store = PhotoStore(instrumentation.targetContext)
 
         for ((format, encoding) in listOf(PhotoFormat.JPEG to Bitmap.CompressFormat.JPEG, PhotoFormat.PNG to Bitmap.CompressFormat.PNG)) {
@@ -158,17 +173,17 @@ class DeviceSmokeTest {
             val reopened = PhotoContainer.open(archived, temp.newFolder())
             assertEquals(format, reopened.format)
             assertArrayEquals(original.readBytes(), reopened.image.readBytes())
-            assertArrayEquals(audio.readBytes(), checkNotNull(reopened.payload).audio.readBytes())
+            assertArrayEquals(audio.readBytes(), checkNotNull(reopened.payload).audio.getValue(1).readBytes())
             assertArrayEquals(transcript, reopened.payload.transcript)
 
             RandomAccessFile(archived, "rw").use {
                 it.seek(it.length() - 20)
-                it.writeInt(2)
+                it.writeInt(3)
             }
             val imported = store.import(Uri.fromFile(archived), temp.newFolder()) as PhotoStore.Import.Ready
             assertArrayEquals(original.readBytes(), imported.draft.image.readBytes())
             assertTrue("$format future version changed the preview", decode(original).sameAs(imported.draft.preview))
-            assertNull(imported.draft.audio)
+            assertTrue(imported.draft.recordings.isEmpty())
             assertNotNull(imported.draft.warning)
         }
     }
@@ -194,16 +209,17 @@ class DeviceSmokeTest {
         val duration = Audio.durationMs(audio)
         val takenAt = 1_700_000_000_000L
         val recordedAt = takenAt + 3_600_000
-        val draft = original.copy(audio = audio, durationMs = duration, transcript = text,
-            transcriptStatus = TranscriptStatus.RECOGNIZED, photoTakenAt = takenAt, recordedAt = recordedAt)
-        store.stage(draft, export)
+        val track = AudioTrack("sample", 1, duration, recordedAt, TranscriptStatus.RECOGNIZED, PhotoCaption(text))
+        val draft = original.copy(recordings = listOf(TrackRecording(track, audio)), photoTakenAt = takenAt)
+        store.stage(draft.image, draft.recordings, export, draft.photoTakenAt)
         val reopened = (store.import(Uri.fromFile(export), temp.newFolder()) as PhotoStore.Import.Ready).draft
-        assertEquals(text, reopened.transcript)
-        assertEquals(duration, reopened.durationMs)
-        assertEquals(TranscriptStatus.RECOGNIZED, reopened.transcriptStatus)
+        val reopenedRecording = reopened.recordings.single()
+        assertEquals(text, reopenedRecording.track.caption.text)
+        assertEquals(duration, reopenedRecording.track.durationMs)
+        assertEquals(TranscriptStatus.RECOGNIZED, reopenedRecording.track.status)
         assertEquals(takenAt, reopened.photoTakenAt)
-        assertEquals(recordedAt, reopened.recordedAt)
-        assertArrayEquals(audio.readBytes(), checkNotNull(reopened.audio).readBytes())
+        assertEquals(recordedAt, reopenedRecording.track.recordedAt)
+        assertArrayEquals(audio.readBytes(), reopenedRecording.audio.readBytes())
         assertArrayEquals(source.readBytes(), reopened.image.readBytes())
 
         val shared = Files.createTempDirectory(File(app.cacheDir, "shared").apply { mkdirs() }.toPath(), "test-").toFile()
@@ -277,7 +293,8 @@ class DeviceSmokeTest {
                 screen.onActivity { activity ->
                     assertTrue(activity.findViewById<View>(R.id.record_photo).performClick())
                 }
-                clickDialogButton("覆盖现有录音？", "新录音保存成功后会覆盖原录音和字幕。", "取消")
+                clickDialogButton("再次录音", "新建音轨", "覆盖音轨", click = false)
+                clickDialogButton("再次录音", "新建音轨", "取消")
                 untilDisplayed(screen, playLabel)
                 screen.onActivity { activity ->
                     assertTrue(activity.findViewById<View>(R.id.photo_more).performClick())
@@ -329,6 +346,80 @@ class DeviceSmokeTest {
     }
 
     @Test
+    fun photoDetailsUseImmersiveModeAndRestoreAlbumBars() = runBlocking {
+        val app = instrumentation.targetContext.applicationContext as PhotoApp
+        val source = temp.newFile("fullscreen.png")
+        Bitmap.createBitmap(96, 72, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.BLUE)
+            source.outputStream().use { assertTrue(compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            recycle()
+        }
+        val store = PhotoStore(app)
+        val draft = (store.import(Uri.fromFile(source), temp.newFolder()) as PhotoStore.Import.Ready).draft
+        val photo = app.library.add(draft)
+        try {
+            ActivityScenario.launch<MainActivity>(Intent(app, MainActivity::class.java)).use { screen ->
+                untilDisplayed(screen, "fullscreen.png")
+                var orientation = Configuration.ORIENTATION_UNDEFINED
+                screen.onActivity { orientation = it.resources.configuration.orientation }
+                untilSystemBars(screen, orientation, fullscreen = false)
+                screen.onActivity { it.showPhoto(photo.id) }
+                untilSystemBars(screen, orientation, fullscreen = true)
+                screen.recreate()
+                untilSystemBars(screen, orientation, fullscreen = true)
+
+                val portrait = orientation == Configuration.ORIENTATION_PORTRAIT
+                val otherFeature = if (portrait) PackageManager.FEATURE_SCREEN_LANDSCAPE
+                    else PackageManager.FEATURE_SCREEN_PORTRAIT
+                if (app.packageManager.hasSystemFeature(otherFeature)) {
+                    val requested = if (portrait) ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                        else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                    orientation = if (portrait) Configuration.ORIENTATION_LANDSCAPE else Configuration.ORIENTATION_PORTRAIT
+                    screen.onActivity { it.requestedOrientation = requested }
+                    untilSystemBars(screen, orientation, fullscreen = true)
+                }
+
+                screen.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+                untilSystemBars(screen, orientation, fullscreen = false)
+            }
+        } finally {
+            app.library.delete(photo.id)
+        }
+    }
+
+    private fun untilSystemBars(screen: ActivityScenario<MainActivity>, orientation: Int, fullscreen: Boolean) {
+        val deadline = SystemClock.elapsedRealtime() + 8_000
+        val barTypes = listOf(WindowInsetsCompat.Type.statusBars(), WindowInsetsCompat.Type.navigationBars())
+        val behavior = if (fullscreen) WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            else WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
+        do {
+            var ready = false
+            screen.onActivity { activity ->
+                val root = activity.findViewById<View>(R.id.main_root)
+                val insets = ViewCompat.getRootWindowInsets(root) ?: return@onActivity
+                val pager = root.findViewById<View>(R.id.photo_pager)
+                val insetTypes = WindowInsetsCompat.Type.displayCutout() or
+                    (if (fullscreen) 0 else WindowInsetsCompat.Type.systemBars())
+                val padding = Insets.of(root.paddingLeft, root.paddingTop, root.paddingRight, root.paddingBottom)
+                val controller = WindowCompat.getInsetsController(activity.window, root)
+                val barsMatch = barTypes.all { type ->
+                    insets.getInsetsIgnoringVisibility(type) == Insets.NONE || insets.isVisible(type) != fullscreen
+                }
+                val rootBounds = Rect()
+                val photoBounds = Rect()
+                val fillsWindow = (pager?.getGlobalVisibleRect(photoBounds) == true && root.getGlobalVisibleRect(rootBounds) &&
+                    photoBounds.bottom == rootBounds.bottom - padding.bottom)
+                ready = activity.resources.configuration.orientation == orientation && controller.systemBarsBehavior == behavior &&
+                    barsMatch && padding == insets.getInsets(insetTypes) &&
+                    (if (fullscreen) fillsWindow else pager == null)
+            }
+            if (ready) return
+            SystemClock.sleep(50)
+        } while (SystemClock.elapsedRealtime() < deadline)
+        throw AssertionError("System bars did not reach the expected state (fullscreen=$fullscreen, orientation=$orientation)")
+    }
+
+    @Test
     fun legacyLibraryMigratesAndJpegUsesCameraTimestamp() = runBlocking {
         val app = instrumentation.targetContext
         val dbFile = temp.newFile("library-v1.db")
@@ -351,10 +442,12 @@ class DeviceSmokeTest {
         try {
             val prior = checkNotNull(db.photos().find("previous"))
             assertEquals("previous.jpg", prior.name)
-            assertEquals("已保存的字幕", prior.transcript)
-            assertEquals("aac", prior.audioId)
+            val track = prior.tracks.single()
+            assertEquals("已保存的字幕", track.caption.text)
+            assertEquals("aac", track.id)
+            assertEquals(1, track.number)
             assertNull(prior.photoTakenAt)
-            assertNull(prior.recordedAt)
+            assertNull(track.recordedAt)
         } finally {
             db.close()
         }
@@ -370,7 +463,7 @@ class DeviceSmokeTest {
         }
         val result = PhotoStore(app).import(Uri.fromFile(jpeg), temp.newFolder()) as PhotoStore.Import.Ready
         assertEquals(Instant.parse("2024-01-01T19:04:05Z").toEpochMilli(), result.draft.photoTakenAt)
-        assertNull(result.draft.recordedAt)
+        assertTrue(result.draft.recordings.isEmpty())
     }
 
     @Test
@@ -389,11 +482,12 @@ class DeviceSmokeTest {
         try {
             val recordedAt = System.currentTimeMillis()
             val saved = library.saveRecording(first.id, audio, Audio.durationMs(audio), recordedAt)
-            assertEquals(recordedAt, saved.recordedAt)
-            assertEquals(TranscriptStatus.PENDING, saved.transcriptStatus)
+            val track = saved.tracks.single()
+            assertEquals(recordedAt, track.recordedAt)
+            assertEquals(TranscriptStatus.PENDING, track.status)
             assertNotNull(saved.pendingWork)
             assertTrue(saved.hasAudio)
-            library.openAudio(first.id, requireNotNull(saved.audioId)).use {
+            library.openAudio(first.id, track.id).use {
                 assertArrayEquals(audio.readBytes(), it.file.readBytes())
             }
             val archived = withTimeout(90_000) {
@@ -401,16 +495,17 @@ class DeviceSmokeTest {
                     photos.firstOrNull { it.id == first.id && it.pendingWork == null && it.hasAudio }
                 }.first()
             }
-            assertEquals(TranscriptStatus.RECOGNIZED, archived.transcriptStatus)
-            assertTrue(archived.transcript.contains("我的研究"))
-            assertNull(archived.draftAudioName)
-            assertEquals(saved.audioId, archived.audioId)
+            val archivedTrack = archived.tracks.single()
+            assertEquals(TranscriptStatus.RECOGNIZED, archivedTrack.status)
+            assertTrue(archivedTrack.caption.text.contains("我的研究"))
+            assertNull(archivedTrack.draftAudioName)
+            assertEquals(track.id, archivedTrack.id)
             PhotoContainer.verify(File(app.filesDir, "library/" + first.id + "/" + archived.imageName))
 
             val other = library.add(draft.copy(name = "library-second.png"))
             second = other
             val caption = "这是第二张照片的字幕。"
-            library.editTranscript(other.id, caption)
+            library.editTranscript(other.id, null, caption, "")
 
             ActivityScenario.launch<MainActivity>(Intent(app, MainActivity::class.java)).use { screen ->
                 untilDisplayed(screen, "我的相册")
@@ -427,7 +522,7 @@ class DeviceSmokeTest {
                     next.performClick()
                 }
                 untilDisplayed(screen, "2 / 2", match = { it.startsWith("2 / ") })
-                untilDisplayed(screen, archived.transcript)
+                untilDisplayed(screen, archivedTrack.caption.text)
                 screen.onActivity { activity ->
                     val previous = activity.findViewById<View>(R.id.previous_photo)
                     assertTrue(previous.isEnabled)
@@ -457,6 +552,283 @@ class DeviceSmokeTest {
             SystemClock.sleep(50)
         } while (SystemClock.elapsedRealtime() < deadline)
         throw AssertionError("Caption toggle was unavailable")
+    }
+
+    @Test
+    fun trackChoicesKeepNumbersOnOverwriteAndSurviveExport() = runBlocking {
+        val app = instrumentation.targetContext.applicationContext as PhotoApp
+        val library = app.library
+        val store = PhotoStore(app)
+        val source = temp.newFile("multi-track.png")
+        Bitmap.createBitmap(128, 96, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.DKGRAY)
+            source.outputStream().use { assertTrue(compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            recycle()
+        }
+        val draft = (store.import(Uri.fromFile(source), temp.newFolder()) as PhotoStore.Import.Ready).draft
+        val audio = temp.newFile("multi-track.m4a")
+        val wave = WaveReader.readWave(instrumentation.context.assets, "mandarin.wav")
+        encodeAac(wave.samples, wave.sampleRate, audio)
+        val duration = Audio.durationMs(audio)
+        val date = 1_700_000_000_000L
+        val bounds = CaptionBounds(0.12f, 0.2f, 0.4f, 0.35f)
+        val captions = listOf("第 1 条字幕", "覆盖后的字幕", "第三条字幕正文。".repeat(180), "第四条字幕正文。".repeat(180))
+        val entry = library.add(draft)
+        try {
+            val trackIds = (1..4).map { number ->
+                val saved = library.saveRecording(entry.id, audio, duration, date + number * 60_000L)
+                val track = saved.tracks.last()
+                assertEquals(number, track.number)
+                val text = if (number == 2) "被覆盖的字幕" else captions[number - 1]
+                library.editTranscript(entry.id, track.id, text, if (number == 2) "自定义标题" else "")
+                track.id
+            }
+            assertTrue(runCatching { library.saveRecording(entry.id, audio, duration, date) }.exceptionOrNull() is IOException)
+
+            library.saveCaptionBounds(entry.id, trackIds[1], bounds)
+            val replacement = library.saveRecording(entry.id, audio, duration, date + 600_000, trackIds[1])
+            assertEquals(listOf(1, 2, 3, 4), replacement.tracks.map { it.number })
+            val second = replacement.tracks[1]
+            assertTrue(second.id != trackIds[1])
+            assertEquals("自定义标题", second.caption.title)
+            assertEquals(bounds, second.caption.bounds)
+            assertEquals(trackIds.filterIndexed { index, _ -> index != 1 },
+                replacement.tracks.filter { it.number != 2 }.map { it.id })
+            library.editTranscript(entry.id, second.id, captions[1], "自定义标题")
+
+            val archived = withTimeout(90_000) {
+                library.photos.mapNotNull { photos -> photos.firstOrNull { it.id == entry.id && it.pendingWork == null } }.first()
+            }
+            for (track in archived.tracks) {
+                library.openAudio(entry.id, track.id).use { assertArrayEquals(audio.readBytes(), it.file.readBytes()) }
+            }
+            val (export, _) = library.share(entry.id)
+            val imported = (store.import(Uri.fromFile(export), temp.newFolder()) as PhotoStore.Import.Ready).draft
+            assertEquals(archived.tracks.map { it.copy(id = "") }, imported.recordings.map { it.track.copy(id = "") })
+
+            ActivityScenario.launch<MainActivity>(Intent(app, MainActivity::class.java)).use { screen ->
+                untilDisplayed(screen, "multi-track.png")
+                screen.onActivity { it.showPhoto(entry.id) }
+                setCaptions(screen, true)
+                captions.forEach { untilDisplayed(screen, it) }
+
+                val selectionTitle = "选择显示的字幕"
+                val trackTitle = "2. 自定义标题"
+                val dates = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
+                val trackDate = "1. ${dates.format(Date(date + 60_000L))}"
+                fun openSelection() {
+                    screen.onActivity { assertTrue(it.findViewById<View>(R.id.caption_toggle).performLongClick()) }
+                }
+                val viewerBounds = Rect()
+                screen.onActivity {
+                    assertTrue(it.findViewById<View>(R.id.photo_pager).getGlobalVisibleRect(viewerBounds))
+                }
+                val sampleX = viewerBounds.left + viewerBounds.width() / 8
+                val sampleY = viewerBounds.top + viewerBounds.height() / 6
+                fun sampleBackdrop(): Int {
+                    val screenshot = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+                    return try {
+                        screenshot.getPixel(sampleX, sampleY)
+                    } finally {
+                        screenshot.recycle()
+                    }
+                }
+                val backdrop = sampleBackdrop()
+                openSelection()
+                checkCaptionChoice(trackDate, checked = true)
+                val popupBounds = Rect().apply {
+                    checkNotNull(instrumentation.uiAutomation.rootInActiveWindow).getBoundsInScreen(this)
+                }
+                assertTrue(popupBounds.width() < viewerBounds.width())
+                assertTrue(popupBounds.bottom > viewerBounds.bottom - viewerBounds.height() / 5)
+                assertEquals(backdrop, sampleBackdrop())
+                checkCaptionChoice(trackTitle, checked = true, toggle = true)
+                untilHidden(screen, captions[1])
+                untilDisplayed(screen, captions[0])
+                untilDisplayed(screen, captions[2])
+                untilDisplayed(screen, captions[3])
+                screen.onActivity {
+                    val model = ViewModelProvider(it)[EditorViewModel::class.java]
+                    assertTrue(model.hiddenCaptionNumbers(entry.id).isEmpty())
+                }
+                val outside = SystemClock.uptimeMillis()
+                sendTouch(outside, MotionEvent.ACTION_DOWN, sampleY.toFloat(), sampleX.toFloat())
+                sendTouch(outside, MotionEvent.ACTION_UP, sampleY.toFloat(), sampleX.toFloat())
+                untilDisplayed(screen, captions[1])
+
+                openSelection()
+                checkCaptionChoice(trackTitle, checked = true, toggle = true)
+                clickDialogButton(selectionTitle, trackTitle, "完成")
+                screen.recreate()
+                untilDisplayed(screen, captions[0])
+                untilHidden(screen, captions[1])
+                openSelection()
+                checkCaptionChoice(trackDate, checked = true)
+                checkCaptionChoice(trackTitle, checked = false, toggle = true)
+                untilDisplayed(screen, captions[1])
+                instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+                untilHidden(screen, captions[1])
+
+                openSelection()
+                checkCaptionChoice(trackTitle, checked = false, toggle = true)
+                clickDialogButton(selectionTitle, trackTitle, "完成")
+                captions.forEach { untilDisplayed(screen, it) }
+
+                setCaptions(screen, false)
+                untilHidden(screen, captions[0])
+                openSelection()
+                captions.forEach { untilDisplayed(screen, it) }
+                instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+                untilHidden(screen, captions[0])
+                setCaptions(screen, true)
+                captions.forEach { untilDisplayed(screen, it) }
+
+                val areas = captions.map { captionArea(screen, it) }
+                areas.forEachIndexed { index, area ->
+                    assertTrue(areas.drop(index + 1).none { Rect.intersects(area, it) })
+                }
+                screen.onActivity { assertTrue(it.findViewById<View>(R.id.photo_playback).performClick()) }
+                clickDialogButton("选择播放音轨", "1.", "2. 自定义标题")
+                captions.forEach { untilDisplayed(screen, it) }
+                screen.onActivity { activity ->
+                    assertNull(activity.window.decorView.findText { "自定义标题" in it })
+                }
+                untilDisplayed(screen, "暂停", match = { it.startsWith("暂停 ") })
+
+                val edit = enterCaptionEdit(screen, captions[1])
+                assertEquals(areas[1], edit)
+                moveCaptionTouch(edit.exactCenterX(), edit.exactCenterY(), edit.width() * 0.2f, 0f)
+                screen.onActivity { assertTrue(it.window.decorView.findText("完成")?.performClick() == true) }
+                val moved = withTimeout(5_000) {
+                    library.photos.mapNotNull { photos ->
+                        photos.firstOrNull { it.id == entry.id }
+                            ?.takeIf { it.tracks[1].caption.bounds != bounds }
+                    }.first()
+                }
+                assertEquals(archived.tracks[0].caption.bounds, moved.tracks[0].caption.bounds)
+                assertEquals(archived.tracks[2].caption.bounds, moved.tracks[2].caption.bounds)
+                assertTrue(checkNotNull(moved.tracks[1].caption.bounds).left > bounds.left)
+                setCaptions(screen, false)
+                captions.forEach { untilHidden(screen, it) }
+
+                screen.onActivity { assertTrue(it.findViewById<View>(R.id.record_photo).performClick()) }
+                clickDialogButton("再次录音", "已达到 4 条音轨上限。", "覆盖音轨")
+                clickDialogButton("选择要覆盖的音轨", "2. 自定义标题", "2. 自定义标题", click = false)
+                instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+            }
+        } finally {
+            library.delete(entry.id)
+        }
+    }
+
+    @Test
+    fun captionLongPressMovesAndResizesThenFitsEditsIntoRememberedBounds() = runBlocking {
+        val app = instrumentation.targetContext.applicationContext as PhotoApp
+        val source = temp.newFile("caption-position.png")
+        Bitmap.createBitmap(160, 120, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.DKGRAY)
+            source.outputStream().use { assertTrue(compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            recycle()
+        }
+        val library = app.library
+        val store = PhotoStore(app)
+        val draft = (store.import(Uri.fromFile(source), temp.newFolder()) as PhotoStore.Import.Ready).draft
+        val photo = library.add(draft)
+        val text = "这是一条需要在字幕框内换行的字幕。".repeat(160)
+        val shortText = "短字幕"
+        val original = CaptionBounds(0.12f, 0.2f, 0.5f, 0.4f)
+        try {
+            library.editTranscript(photo.id, null, shortText, "")
+            ActivityScenario.launch<MainActivity>(Intent(app, MainActivity::class.java)).use { screen ->
+                untilDisplayed(screen, "caption-position.png")
+                screen.onActivity { it.showPhoto(photo.id) }
+                setCaptions(screen, true)
+                untilDisplayed(screen, shortText)
+                val initialArea = captionArea(screen)
+                assertEquals(initialArea, enterCaptionEdit(screen))
+                screen.onActivity { assertTrue(it.window.decorView.findText("取消")?.performClick() == true) }
+
+                library.saveCaptionBounds(photo.id, null, original)
+                library.editTranscript(photo.id, null, text, "")
+                untilDisplayed(screen, text)
+                val area = captionArea(screen)
+                val edit = enterCaptionEdit(screen)
+                assertEquals(area, edit)
+                val distance = minOf(edit.width(), edit.height()) * 0.16f
+                moveCaptionTouch(edit.exactCenterX(), edit.exactCenterY(), distance, distance)
+                val moved = captionArea(screen)
+                moveCaptionTouch(moved.right - 8f, moved.bottom - 8f, -distance, -distance)
+                screen.onActivity { assertTrue(it.window.decorView.findText("完成")?.performClick() == true) }
+                val saved = withTimeout(5_000) {
+                    library.photos.mapNotNull { photos ->
+                        photos.firstOrNull { it.id == photo.id }?.standaloneCaption?.bounds?.takeUnless { it == original }
+                    }.first()
+                }
+                assertTrue(saved.left > original.left && saved.top > original.top)
+                assertTrue(saved.width < original.width && saved.height < original.height)
+
+                screen.recreate()
+                untilDisplayed(screen, text)
+                val tall = captionArea(screen)
+                screen.onActivity { activity ->
+                    val layout = checkNotNull(activity.window.decorView.findText(text)?.layout)
+                    assertTrue(layout.getEllipsisCount(layout.lineCount - 1) > 0)
+                }
+                library.editTranscript(photo.id, null, shortText, "")
+                untilDisplayed(screen, shortText)
+                val short = captionArea(screen)
+                assertEquals(tall.left, short.left)
+                assertEquals(tall.top, short.top)
+                assertEquals(tall.width(), short.width())
+                assertTrue(short.height() < tall.height())
+                assertEquals(short, enterCaptionEdit(screen))
+
+                moveCaptionTouch(short.exactCenterX(), short.exactCenterY(), 0f, short.height() / 2f)
+                val movedShort = captionArea(screen)
+                assertTrue(movedShort.top > short.top)
+                assertEquals(short.height(), movedShort.height())
+                screen.onActivity { assertTrue(it.window.decorView.findText("完成")?.performClick() == true) }
+                val movedBounds = withTimeout(5_000) {
+                    library.photos.mapNotNull { photos ->
+                        photos.firstOrNull { it.id == photo.id }?.standaloneCaption?.bounds?.takeUnless { it == saved }
+                    }.first()
+                }
+                assertEquals(saved.height, movedBounds.height, 0.003f)
+            }
+        } finally {
+            library.delete(photo.id)
+        }
+    }
+
+    private fun enterCaptionEdit(screen: ActivityScenario<MainActivity>, text: String? = null): Rect {
+        val area = captionArea(screen, text)
+        val down = SystemClock.uptimeMillis()
+        sendTouch(down, MotionEvent.ACTION_DOWN, area.exactCenterY(), area.exactCenterX())
+        SystemClock.sleep(1_100)
+        sendTouch(down, MotionEvent.ACTION_UP, area.exactCenterY(), area.exactCenterX())
+        untilDisplayed(screen, "拖动字幕或边缘")
+        return captionArea(screen, text)
+    }
+
+    private fun captionArea(screen: ActivityScenario<MainActivity>, text: String? = null): Rect {
+        val bounds = Rect()
+        screen.onActivity { activity ->
+            val overlay = if (text == null) activity.findViewById<View>(R.id.caption_overlay)
+                else activity.window.decorView.findText(text)?.parent as? View
+            assertTrue(overlay?.getGlobalVisibleRect(bounds) == true)
+        }
+        return bounds
+    }
+
+    private fun moveCaptionTouch(x: Float, y: Float, dx: Float, dy: Float) {
+        val down = SystemClock.uptimeMillis()
+        sendTouch(down, MotionEvent.ACTION_DOWN, y, x)
+        for (step in 1..8) {
+            SystemClock.sleep(16)
+            sendTouch(down, MotionEvent.ACTION_MOVE, y + dy * step / 8, x + dx * step / 8)
+        }
+        sendTouch(down, MotionEvent.ACTION_UP, y + dy, x + dx)
+        instrumentation.waitForIdleSync()
     }
 
     @Test
@@ -556,7 +928,7 @@ class DeviceSmokeTest {
     }
 
     @Test
-    fun albumMenuPersistsRecordingPreferenceAndClearsOnlyAvailableCache() = runBlocking {
+    fun albumMenuPersistsPlaybackPreferenceAndClearsOnlyAvailableCache() = runBlocking {
         val app = instrumentation.targetContext.applicationContext as PhotoApp
         val active = app.cache.workspace("recording-")
         val recording = File(active, "in-progress.m4a").apply { writeBytes(byteArrayOf(3, 1, 4)) }
@@ -569,9 +941,10 @@ class DeviceSmokeTest {
         bitmap.recycle()
         val originalBytes = source.readBytes()
         val draft = (PhotoStore(app).import(Uri.fromFile(source), temp.newFolder()) as PhotoStore.Import.Ready).draft
-        val saved = app.library.add(draft.copy(transcript = "已保存的字幕", transcriptStatus = TranscriptStatus.EDITED))
+        val saved = app.library.add(draft)
         val storedImage = File(app.filesDir, "library/" + saved.id + "/" + saved.imageName)
         try {
+            app.library.editTranscript(saved.id, null, "已保存的字幕", "")
             ActivityScenario.launch<MainActivity>(Intent(app, MainActivity::class.java)).use { screen ->
                 openAlbumMenuItem(screen, "关于", R.id.aboutFragment)
                 untilDisplayed(screen, "版本", match = { it.startsWith("版本 ") })
@@ -586,24 +959,17 @@ class DeviceSmokeTest {
                 untilDisplayed(screen, "我的相册")
                 openAlbumMenuItem(screen, "设置", R.id.settingsFragment)
                 screen.onActivity { activity ->
-                    val confirmation = activity.findViewById<MaterialSwitch>(R.id.confirm_overwrite)
-                    assertTrue(confirmation.isChecked)
-                    confirmation.performClick()
                     val speed = activity.findViewById<MaterialButton>(R.id.playback_seek_speed)
                     assertTrue(speed.text.toString().endsWith("2x"))
                     assertTrue(speed.performClick())
                 }
                 clickDialogButton("快进／快退速度", "1.5x", "3x")
                 screen.recreate()
-                untilDisplayed(screen, "重录前确认覆盖")
                 untilDisplayed(screen, "快进／快退速度 · 3x")
                 untilDisplayed(screen, "可清理缓存（大写单位）", match = {
                     it.startsWith("可清理缓存 · ") && it.substringAfter(" · ").none(Char::isLowerCase)
                 })
                 screen.onActivity { activity ->
-                    val confirmation = activity.findViewById<MaterialSwitch>(R.id.confirm_overwrite)
-                    assertFalse(confirmation.isChecked)
-                    confirmation.performClick()
                     assertTrue(activity.findViewById<View>(R.id.playback_seek_speed).performClick())
                 }
                 clickDialogButton("快进／快退速度", "4x", "2x")
@@ -617,7 +983,7 @@ class DeviceSmokeTest {
             assertFalse("Completed share should be removed", readyShare.exists())
             assertArrayEquals(byteArrayOf(3, 1, 4), recording.readBytes())
             assertArrayEquals(originalBytes, storedImage.readBytes())
-            assertEquals("已保存的字幕", app.library.photos.first().first { it.id == saved.id }.transcript)
+            assertEquals("已保存的字幕", app.library.photos.first().first { it.id == saved.id }.standaloneCaption.text)
         } finally {
             app.cache.discard(active)
             app.cache.discard(share)
@@ -701,7 +1067,25 @@ class DeviceSmokeTest {
         }
     }
 
-    private fun clickDialogButton(title: String, bodyText: String, button: String) {
+    @Suppress("DEPRECATION")
+    private fun checkCaptionChoice(label: String, checked: Boolean, toggle: Boolean = false) {
+        val deadline = SystemClock.elapsedRealtime() + 5_000
+        val automation = instrumentation.uiAutomation
+        do {
+            val row = automation.rootInActiveWindow?.findAccessibilityNodeInfosByText(label)
+                ?.firstOrNull { it.isCheckable }
+            if (row != null) {
+                assertEquals("Checkbox <$label>", checked, row.isChecked)
+                if (toggle) assertTrue("Checkbox <$label> could not be toggled",
+                    row.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                return
+            }
+            SystemClock.sleep(50)
+        } while (SystemClock.elapsedRealtime() < deadline)
+        throw AssertionError("Caption checkbox <$label> did not appear")
+    }
+
+    private fun clickDialogButton(title: String, bodyText: String, button: String, click: Boolean = true) {
         val deadline = SystemClock.elapsedRealtime() + 5_000
         val automation = instrumentation.uiAutomation
         do {
@@ -710,8 +1094,8 @@ class DeviceSmokeTest {
                 assertTrue("Dialog <$title> did not show <$bodyText>",
                     root.findAccessibilityNodeInfosByText(bodyText).isNotEmpty())
                 val action = root.findAccessibilityNodeInfosByText(button).firstOrNull { it.isClickable }
-                assertTrue("Dialog <$title> did not offer <$button>",
-                    action?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true)
+                assertNotNull("Dialog <$title> did not offer <$button>", action)
+                if (click) assertTrue(action?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true)
                 instrumentation.waitForIdleSync()
                 return
             }

@@ -1,6 +1,7 @@
 package com.photophonograph.app.data.library
 
 import androidx.room.AutoMigration
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
@@ -8,6 +9,7 @@ import androidx.room.Insert
 import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.RoomDatabase
+import androidx.room.TypeConverters
 import androidx.room.Update
 import com.photophonograph.app.data.photo.PhotoFormat
 import kotlinx.coroutines.flow.Flow
@@ -20,18 +22,34 @@ internal data class LibraryPhoto(
     val imageName: String,
     val createdAt: Long,
     val updatedAt: Long,
-    val audioId: String? = null,
-    val draftAudioName: String? = null,
-    val durationMs: Long = 0,
-    val transcript: String = "",
-    val transcriptStatus: TranscriptStatus = TranscriptStatus.PENDING,
+    @ColumnInfo(name = "audioId") val legacyAudioId: String? = null,
+    @ColumnInfo(name = "draftAudioName") val legacyDraftAudioName: String? = null,
+    @ColumnInfo(name = "durationMs") val legacyDurationMs: Long = 0,
+    @ColumnInfo(name = "transcript") val legacyTranscript: String = "",
+    @ColumnInfo(name = "transcriptStatus") val legacyTranscriptStatus: TranscriptStatus = TranscriptStatus.PENDING,
     val pendingWork: String? = null,
     val warning: String? = null,
     val photoTakenAt: Long? = null,
-    val recordedAt: Long? = null,
+    @ColumnInfo(name = "recordedAt") val legacyRecordedAt: Long? = null,
+    val storedTracks: List<AudioTrack>? = null,
+    val storedCaption: PhotoCaption? = null,
 ) {
-    val hasAudio get() = audioId != null
+    val tracks: List<AudioTrack>
+        get() = storedTracks ?: legacyAudioId?.let {
+            listOf(AudioTrack(it, 1, legacyDurationMs, legacyRecordedAt, legacyTranscriptStatus,
+                PhotoCaption(legacyTranscript), legacyDraftAudioName))
+        }.orEmpty()
+    val hasAudio get() = tracks.isNotEmpty()
+    val standaloneCaption get() = storedCaption ?: PhotoCaption(legacyTranscript)
+    val hasPendingTranscription get() = tracks.any { it.status == TranscriptStatus.PENDING }
+
     fun exportName() = name.substringBeforeLast('.', name) + "-留声." + format.extension
+
+    fun withTracks(tracks: List<AudioTrack>) = copy(
+        storedTracks = tracks, storedCaption = null, legacyAudioId = null, legacyDraftAudioName = null,
+        legacyDurationMs = 0, legacyTranscript = "", legacyTranscriptStatus = TranscriptStatus.PENDING,
+        legacyRecordedAt = null,
+    )
 }
 
 @Dao
@@ -55,8 +73,9 @@ internal interface LibraryDao {
     suspend fun delete(id: String)
 }
 
-@Database(entities = [LibraryPhoto::class], version = 2, exportSchema = true,
-    autoMigrations = [AutoMigration(from = 1, to = 2)])
+@Database(entities = [LibraryPhoto::class], version = 3, exportSchema = true,
+    autoMigrations = [AutoMigration(from = 1, to = 2), AutoMigration(from = 2, to = 3)])
+@TypeConverters(PhotoMetadataConverters::class)
 internal abstract class LibraryDatabase : RoomDatabase() {
     abstract fun photos(): LibraryDao
 }

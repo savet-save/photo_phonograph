@@ -46,7 +46,7 @@ class PhotoContainerTest {
         val result = PhotoContainer.open(file, temp.newFolder())
         assertArrayEquals(original, result.image.readBytes())
         val payload = checkNotNull(result.payload)
-        assertArrayEquals(audio, payload.audio.readBytes())
+        assertArrayEquals(audio, payload.audio.getValue(1).readBytes())
         assertArrayEquals(transcript, payload.transcript)
         assertArrayEquals(manifest, payload.manifest)
     }
@@ -54,7 +54,7 @@ class PhotoContainerTest {
     @Test
     fun unknownFutureVersionKeepsOriginalPhoto() {
         val (file) = createPhoto()
-        replaceDescription(file, version = 2) { byteArrayOf(3, 0, -1) }
+        replaceDescription(file, version = 3) { byteArrayOf(3, 0, -1) }
         assertEquals(unsupportedWarning, assertOriginalOnly(file).warning)
     }
 
@@ -68,7 +68,7 @@ class PhotoContainerTest {
         PhotoContainer.verify(file)
         val result = PhotoContainer.open(file, temp.newFolder())
         assertArrayEquals(original, result.image.readBytes())
-        assertArrayEquals(audio, checkNotNull(result.payload).audio.readBytes())
+        assertArrayEquals(audio, checkNotNull(result.payload).audio.getValue(1).readBytes())
         assertNull(result.warning)
     }
 
@@ -96,6 +96,28 @@ class PhotoContainerTest {
             it.writeByte(0)
         }
         assertOriginalOnly(file)
+    }
+
+    @Test
+    fun fourTracksRoundTripAndCanBeExtractedIndividually() {
+        val photo = temp.newFile("original.jpg").apply { writeBytes(original) }
+        val recordings = (1..4).associateWith { number ->
+            temp.newFile("recording-$number.m4a").apply { writeBytes(ByteArray(64) { number.toByte() }) }
+        }
+        val export = temp.newFile("talking.jpg")
+        PhotoContainer.write(photo, PhotoContainer.Payload(recordings, transcript, manifest), export)
+        PhotoContainer.verify(export)
+
+        val result = PhotoContainer.open(export, temp.newFolder())
+        assertArrayEquals(original, result.image.readBytes())
+        val opened = checkNotNull(result.payload)
+        assertEquals(recordings.keys, opened.audio.keys)
+        for ((number, recording) in recordings) {
+            assertArrayEquals(recording.readBytes(), opened.audio.getValue(number).readBytes())
+        }
+        val workspace = temp.newFolder()
+        assertArrayEquals(recordings.getValue(3).readBytes(), PhotoContainer.extractAudio(export, workspace, 3).readBytes())
+        assertEquals(listOf("audio-3.m4a"), workspace.list()?.toList())
     }
 
     private fun assertOriginalOnly(file: File): PhotoContainer.Opened {
@@ -126,7 +148,7 @@ class PhotoContainerTest {
         val audio = ByteArray(256 * 1024).also { java.util.Random(42).nextBytes(it) }
         val audioFile = temp.newFile("audio.m4a").apply { writeBytes(audio) }
         val export = temp.newFile("talking.jpg")
-        PhotoContainer.write(photo, PhotoContainer.Payload(audioFile, transcript, manifest), export)
+        PhotoContainer.write(photo, PhotoContainer.Payload(mapOf(1 to audioFile), transcript, manifest), export)
         return export to audio
     }
 }

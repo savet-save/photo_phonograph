@@ -3,7 +3,6 @@ package com.photophonograph.app.audio
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.media.PlaybackParams
-import com.photophonograph.app.data.library.LibraryPhoto
 import com.photophonograph.app.data.library.PhotoLibrary
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -29,7 +28,7 @@ internal class PhotoPlayer(
     val playing get() = ready && player?.isPlaying == true
     val position: Long get() = if (ready) player?.currentPosition?.toLong() ?: 0 else startPosition ?: 0
 
-    fun toggle(photo: LibraryPhoto) {
+    fun toggle(photoId: String, audioId: String) {
         if (loading) return
         val loaded = player
         if (ready && loaded != null) {
@@ -41,10 +40,10 @@ internal class PhotoPlayer(
             refresh()
             return
         }
-        prepare(photo, play = true)
+        prepare(photoId, audioId, play = true)
     }
 
-    fun jump(photo: LibraryPhoto, positionMs: Long, play: Boolean) {
+    fun jump(photoId: String, audioId: String, positionMs: Long, play: Boolean) {
         val audio = player
         pause()
         if (ready && audio != null) {
@@ -53,7 +52,7 @@ internal class PhotoPlayer(
             refresh()
         } else {
             startPosition = positionMs
-            if (!loading) prepare(photo, play)
+            if (!loading) prepare(photoId, audioId, play)
         }
     }
 
@@ -81,12 +80,11 @@ internal class PhotoPlayer(
         audio.start()
     }
 
-    private fun prepare(photo: LibraryPhoto, play: Boolean) {
-        val audioId = photo.audioId ?: return
+    private fun prepare(photoId: String, audioId: String, play: Boolean) {
         autoPlay = play
         preparation = scope.launch {
             try {
-                val file = library.openAudio(photo.id, audioId)
+                val file = library.openAudio(photoId, audioId)
                 snapshot = file
                 val audio = MediaPlayer()
                 player = audio

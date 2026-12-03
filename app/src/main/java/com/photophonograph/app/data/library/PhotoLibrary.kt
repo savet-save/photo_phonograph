@@ -41,21 +41,19 @@ internal class PhotoLibrary(private val context: Context, private val dao: Libra
 
     suspend fun add(draft: PhotoDraft): LibraryPhoto = onDisk {
         val id = newId()
-        val audioId = draft.audio?.let { newId() }
+        val tracks = draft.recordings.map { it.track.copy(draftAudioName = audioName(it.track.id)) }
         val now = System.currentTimeMillis()
         val entry = LibraryPhoto(
             id = id, name = draft.name, format = draft.format, imageName = "original." + draft.format.extension,
-            createdAt = now, updatedAt = now, audioId = audioId,
-            draftAudioName = audioId?.let { "audio-" + it + ".m4a" },
-            durationMs = draft.durationMs, transcript = draft.transcript, transcriptStatus = draft.transcriptStatus,
-            pendingWork = audioId?.let { newId() }, warning = draft.warning,
-            photoTakenAt = draft.photoTakenAt, recordedAt = draft.recordedAt,
+            createdAt = now, updatedAt = now, storedTracks = tracks,
+            pendingWork = if (tracks.isNotEmpty()) newId() else null, warning = draft.warning,
+            photoTakenAt = draft.photoTakenAt,
         )
         val directory = directory(id)
         check(directory.mkdirs())
         try {
             copyDurably(draft.image, File(directory, entry.imageName))
-            draft.audio?.let { copyDurably(it, File(directory, checkNotNull(entry.draftAudioName))) }
+            draft.recordings.forEach { (track, audio) -> copyDurably(audio, File(directory, audioName(track.id))) }
             dao.insert(entry)
         } catch (error: IOException) {
             directory.deleteRecursively()
@@ -64,40 +62,62 @@ internal class PhotoLibrary(private val context: Context, private val dao: Libra
         entry
     }.also(::enqueue)
 
-    suspend fun saveRecording(id: String, audio: File, durationMs: Long, recordedAt: Long): LibraryPhoto = onDisk {
+    suspend fun saveRecording(
+        id: String, audio: File, durationMs: Long, recordedAt: Long, overwriteId: String? = null,
+    ): LibraryPhoto = onDisk {
         val old = find(id)
+        val tracks = old.tracks
+        val replaced = overwriteId?.let { old.findTrack(it) }
+        val number = replaced?.number ?: tracks.nextTrackNumber() ?: throw IOException("最多保存 4 条音轨")
         val audioId = newId()
-        val name = "audio-" + audioId + ".m4a"
+        val name = audioName(audioId)
         val saved = File(directory(id), name)
         copyDurably(audio, saved)
-        val entry = old.copy(
-            audioId = audioId, draftAudioName = name, durationMs = durationMs,
-            transcript = "", transcriptStatus = TranscriptStatus.PENDING, pendingWork = newId(),
-            warning = null, updatedAt = System.currentTimeMillis(), recordedAt = recordedAt,
+        val caption = replaced?.caption ?: old.standaloneCaption.takeIf { tracks.isEmpty() } ?: PhotoCaption()
+        val track = AudioTrack(audioId, number, durationMs, recordedAt, caption = caption.copy(text = ""),
+            draftAudioName = name)
+        val entry = old.withTracks((tracks.filterNot { it.number == number } + track).sortedBy { it.number }).copy(
+            pendingWork = newId(), warning = null, updatedAt = System.currentTimeMillis(),
         )
         dao.update(entry)
-        old.draftAudioName?.let { File(directory(id), it).delete() }
+        replaced?.draftAudioName?.let { File(directory(id), it).delete() }
         entry
     }.also(::enqueue)
 
-    suspend fun editTranscript(id: String, text: String) {
-        onDisk {
-            val old = find(id)
-            val entry = old.copy(
-                transcript = text, transcriptStatus = TranscriptStatus.EDITED,
-                pendingWork = if (old.hasAudio) newId() else null,
-                updatedAt = System.currentTimeMillis(),
-            )
-            dao.update(entry)
-            entry
-        }.let(::enqueue)
+    suspend fun editTranscript(id: String, trackId: String?, text: String?, title: String) {
+        updateCaption(id, trackId, markEdited = true) { it.copy(text = text ?: it.text, title = title) }
     }
 
-    suspend fun retryTranscription(id: String) {
+    suspend fun saveCaptionBounds(id: String, trackId: String?, bounds: CaptionBounds) {
+        updateCaption(id, trackId, markEdited = false) { it.copy(bounds = bounds) }
+    }
+
+    private suspend fun updateCaption(
+        id: String, trackId: String?, markEdited: Boolean, update: (PhotoCaption) -> PhotoCaption,
+    ) {
         onDisk {
             val old = find(id)
-            check(old.hasAudio)
-            val entry = old.copy(transcriptStatus = TranscriptStatus.PENDING, pendingWork = newId())
+            val track = trackId?.let { old.findTrack(it) }
+            if (track == null && old.hasAudio) throw IOException("录音已更新，请重试")
+            val previous = track?.caption ?: old.standaloneCaption
+            val caption = update(previous)
+            if (previous == caption) return@onDisk null
+            val now = if (markEdited) System.currentTimeMillis() else old.updatedAt
+            val entry = if (track == null) old.copy(storedCaption = caption, updatedAt = now) else {
+                val status = if (markEdited && caption.text != previous.text) TranscriptStatus.EDITED else track.status
+                old.replaceTrack(track.copy(caption = caption, status = status))
+                    .copy(pendingWork = newId(), updatedAt = now)
+            }
+            dao.update(entry)
+            entry
+        }?.let(::enqueue)
+    }
+
+    suspend fun retryTranscription(id: String, trackId: String) {
+        onDisk {
+            val old = find(id)
+            val track = old.findTrack(trackId)
+            val entry = old.replaceTrack(track.copy(status = TranscriptStatus.PENDING)).copy(pendingWork = newId())
             dao.update(entry)
             entry
         }.let(::enqueue)
@@ -133,8 +153,7 @@ internal class PhotoLibrary(private val context: Context, private val dao: Libra
         try {
             return onDisk {
                 val entry = find(id)
-                if (entry.audioId != audioId) throw IOException("录音已更新，请重新播放")
-                snapshotAudio(entry).also { snapshot = it }
+                snapshotAudio(entry, entry.findTrack(audioId)).also { snapshot = it }
             }
         } catch (error: CancellationException) {
             withContext(NonCancellable + Dispatchers.IO) { snapshot?.close() }
@@ -146,14 +165,16 @@ internal class PhotoLibrary(private val context: Context, private val dao: Libra
         dao.find(id)?.takeIf { it.pendingWork == work }
     }
 
-    suspend fun saveTranscription(id: String, work: String, result: String?) {
+    suspend fun saveTranscription(id: String, work: String, trackId: String, result: String?) {
         onDisk {
             val current = dao.find(id) ?: return@onDisk
-            if (current.pendingWork != work || current.transcriptStatus != TranscriptStatus.PENDING) return@onDisk
-            dao.update(current.copy(
-                transcript = result ?: current.transcript,
-                transcriptStatus = if (result == null) TranscriptStatus.FAILED else TranscriptStatus.RECOGNIZED,
-            ))
+            if (current.pendingWork != work) return@onDisk
+            val track = current.tracks.firstOrNull { it.id == trackId && it.status == TranscriptStatus.PENDING }
+                ?: return@onDisk
+            dao.update(current.replaceTrack(track.copy(
+                caption = track.caption.copy(text = result ?: track.caption.text),
+                status = if (result == null) TranscriptStatus.FAILED else TranscriptStatus.RECOGNIZED,
+            )))
         }
     }
 
@@ -171,9 +192,10 @@ internal class PhotoLibrary(private val context: Context, private val dao: Libra
                 val name = "saved-" + work + "." + old.format.extension
                 val saved = File(directory(id), name)
                 copyDurably(output, saved)
-                dao.update(old.copy(imageName = name, draftAudioName = null, pendingWork = null))
+                dao.update(old.withTracks(old.tracks.map { it.copy(draftAudioName = null) })
+                    .copy(imageName = name, pendingWork = null))
                 image(old).delete()
-                old.draftAudioName?.let { File(directory(id), it).delete() }
+                old.tracks.mapNotNull(AudioTrack::draftAudioName).forEach { File(directory(id), it).delete() }
             }
         } finally {
             withContext(NonCancellable + Dispatchers.IO) { cache.discard(temp) }
@@ -215,8 +237,10 @@ internal class PhotoLibrary(private val context: Context, private val dao: Libra
             root.listFiles()?.forEach { directory ->
                 val photo = byId[directory.name]
                 if (photo == null) directory.deleteRecursively()
-                else directory.listFiles()?.filter { it.name != photo.imageName && it.name != photo.draftAudioName }
-                    ?.forEach { it.delete() }
+                else {
+                    val kept = photo.tracks.mapNotNull(AudioTrack::draftAudioName).toSet() + photo.imageName
+                    directory.listFiles()?.filterNot { it.name in kept }?.forEach { it.delete() }
+                }
             }
             entries.filter { it.pendingWork != null }
         }.forEach(::enqueue)
@@ -255,32 +279,29 @@ internal class PhotoLibrary(private val context: Context, private val dao: Libra
         return entry to output
     }
 
-    private inner class PhotoParts(val photo: LibraryPhoto, val original: File, val audio: File) {
-        fun stage(output: File) = store.stage(
-            original, audio, photo.transcript, photo.transcriptStatus, photo.durationMs, output,
-            photo.photoTakenAt, photo.recordedAt,
-        )
+    private inner class PhotoParts(val photo: LibraryPhoto, val original: File, val recordings: List<TrackRecording>) {
+        fun stage(output: File) = store.stage(original, recordings, output, photo.photoTakenAt)
     }
 
     private fun parts(photo: LibraryPhoto, workspace: File): PhotoParts {
         val source = image(photo)
         val opened = PhotoContainer.open(source, workspace)
         val original = if (opened.image == source) source.copyTo(File(workspace, "original")) else opened.image
-        val audio = photo.draftAudioName?.let { name ->
-            File(directory(photo.id), name).copyTo(File(workspace, "recording.m4a"))
-        } ?: opened.payload?.audio ?: throw IOException("录音无法读取")
-        return PhotoParts(photo, original, audio)
+        val recordings = photo.tracks.map { track ->
+            val audio = track.draftAudioName?.let { name ->
+                File(directory(photo.id), name).copyTo(File(workspace, name))
+            } ?: opened.payload?.audio?.get(track.number) ?: throw IOException("录音无法读取")
+            TrackRecording(track, audio)
+        }
+        return PhotoParts(photo, original, recordings)
     }
 
-    private fun snapshotAudio(photo: LibraryPhoto): AudioSnapshot {
+    private fun snapshotAudio(photo: LibraryPhoto, track: AudioTrack): AudioSnapshot {
         val workspace = cache.workspace("playback-")
         try {
-            val audio = photo.draftAudioName?.let { name ->
+            val audio = track.draftAudioName?.let { name ->
                 File(directory(photo.id), name).copyTo(File(workspace, "recording.m4a"))
-            } ?: PhotoContainer.open(image(photo), workspace).let { opened ->
-                if (opened.image != image(photo)) opened.image.delete()
-                opened.payload?.audio
-            } ?: throw IOException("录音无法读取")
+            } ?: PhotoContainer.extractAudio(image(photo), workspace, track.number)
             return AudioSnapshot(audio, workspace, cache)
         } catch (error: Exception) {
             cache.discard(workspace)
@@ -289,8 +310,14 @@ internal class PhotoLibrary(private val context: Context, private val dao: Libra
     }
 
     private suspend fun find(id: String) = dao.find(id) ?: throw IOException("照片已移出相册")
+    private fun LibraryPhoto.findTrack(id: String) = tracks.firstOrNull { it.id == id }
+        ?: throw IOException("录音已更新，请重试")
+    private fun LibraryPhoto.replaceTrack(track: AudioTrack) = withTracks(tracks.map {
+        if (it.id == track.id) track else it
+    })
     private fun directory(id: String) = File(root, id)
     private fun image(photo: LibraryPhoto) = File(directory(photo.id), photo.imageName)
+    private fun audioName(id: String) = "audio-$id.m4a"
     private fun newId() = UUID.randomUUID().toString()
 
     // Publish new file names before switching the Room pointer. Old files remain usable until the update succeeds.

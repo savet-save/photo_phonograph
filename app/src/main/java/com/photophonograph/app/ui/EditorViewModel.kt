@@ -12,6 +12,7 @@ import com.photophonograph.app.PhotoApp
 import com.photophonograph.app.audio.Audio
 import com.photophonograph.app.audio.DEFAULT_SEEK_SPEED
 import com.photophonograph.app.audio.MicrophoneRecording
+import com.photophonograph.app.data.library.CaptionBounds
 import com.photophonograph.app.data.library.LibraryPhoto
 import com.photophonograph.app.data.library.PhotoStore
 import com.photophonograph.app.data.photo.PhotoContainer
@@ -41,7 +42,8 @@ internal class EditorViewModel(application: Application) : AndroidViewModel(appl
     }
 
     private data class ActiveRecording(
-        val id: String, val workspace: File, val recording: MicrophoneRecording, val recordedAt: Long,
+        val id: String, val overwriteId: String?, val workspace: File,
+        val recording: MicrophoneRecording, val recordedAt: Long,
     )
 
     private val app = application as PhotoApp
@@ -59,20 +61,29 @@ internal class EditorViewModel(application: Application) : AndroidViewModel(appl
     val recordingState = recording.asStateFlow()
     val captionsVisible = captions.asStateFlow()
     val events = eventChannel.receiveAsFlow()
-    val confirmRecordingOverwrite get() = preferences.getBoolean("confirm_recording_overwrite", true)
     var seekSpeed: Float
         get() = preferences.getFloat("seek_speed", DEFAULT_SEEK_SPEED)
         set(speed) { preferences.edit { putFloat("seek_speed", speed) } }
-
-    fun setConfirmRecordingOverwrite(enabled: Boolean) {
-        preferences.edit { putBoolean("confirm_recording_overwrite", enabled) }
-    }
 
     fun toggleCaptions() {
         val visible = !captions.value
         preferences.edit { putBoolean("captions_visible", visible) }
         captions.value = visible
     }
+
+    fun hiddenCaptionNumbers(photoId: String): Set<Int> =
+        preferences.getStringSet(captionSelectionKey(photoId), null)
+            ?.mapNotNull(String::toIntOrNull)?.toSet().orEmpty()
+
+    fun saveCaptionSelection(photoId: String, hidden: Set<Int>) {
+        val key = captionSelectionKey(photoId)
+        preferences.edit {
+            if (hidden.isEmpty()) remove(key)
+            else putStringSet(key, hidden.mapTo(mutableSetOf(), Int::toString))
+        }
+    }
+
+    private fun captionSelectionKey(photoId: String) = "hidden_caption_numbers_$photoId"
 
     fun open(uri: Uri, captured: File? = null, capturedAt: Long? = null) =
         importPhotos(listOf(uri), captured, capturedAt)
@@ -142,7 +153,7 @@ internal class EditorViewModel(application: Application) : AndroidViewModel(appl
         }
     }
 
-    fun startRecording(id: String) {
+    fun startRecording(id: String, overwriteId: String?) {
         if (recording.value != null) return
         var workspace: File? = null
         try {
@@ -150,7 +161,7 @@ internal class EditorViewModel(application: Application) : AndroidViewModel(appl
             workspace = directory
             val recordedAt = System.currentTimeMillis()
             val active = MicrophoneRecording.start(app, File(directory, "recording.m4a"))
-            recorder = ActiveRecording(id, directory, active, recordedAt)
+            recorder = ActiveRecording(id, overwriteId, directory, active, recordedAt)
             active.onLimit = { if (recorder?.recording === active) stopRecording() }
             active.onError = { if (recorder?.recording === active) stopRecording() }
             recording.value = RecordingState(id, SystemClock.elapsedRealtime())
@@ -177,7 +188,7 @@ internal class EditorViewModel(application: Application) : AndroidViewModel(appl
                         throw IOException("未保存这次录音，请录制一段更长的音频后重试", stopped.exceptionOrNull() ?: error)
                     }
                 }
-                library.saveRecording(active.id, audio, duration, active.recordedAt)
+                library.saveRecording(active.id, audio, duration, active.recordedAt, active.overwriteId)
                 message("录音已保存")
             } catch (error: Exception) {
                 report("无法保存录音", error)
@@ -188,16 +199,21 @@ internal class EditorViewModel(application: Application) : AndroidViewModel(appl
         }
     }
 
-    fun editTranscript(id: String, text: String) = action("无法保存字幕") {
-        library.editTranscript(id, text)
+    fun editTranscript(id: String, trackId: String?, text: String?, title: String) = action("无法保存字幕") {
+        library.editTranscript(id, trackId, text, title)
     }
 
-    fun retryTranscription(id: String) = action("无法重新转写") {
-        library.retryTranscription(id)
+    fun saveCaptionBounds(id: String, trackId: String?, bounds: CaptionBounds) = action("无法保存字幕位置") {
+        library.saveCaptionBounds(id, trackId, bounds)
+    }
+
+    fun retryTranscription(id: String, trackId: String) = action("无法重新转写") {
+        library.retryTranscription(id, trackId)
     }
 
     fun remove(id: String, done: () -> Unit) = action("无法移除照片") {
         library.delete(id)
+        preferences.edit { remove(captionSelectionKey(id)) }
         done()
     }
 

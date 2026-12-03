@@ -16,6 +16,7 @@ import android.os.Build
 import android.os.Looper
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.photophonograph.app.R
 import java.io.Closeable
 import java.security.MessageDigest
 
@@ -29,14 +30,14 @@ internal class WifiDirect(
     private val error: (String) -> Unit,
 ) : Closeable {
     private val manager = checkNotNull(context.getSystemService(WifiP2pManager::class.java)) {
-        "此设备不支持 Wi-Fi Direct"
+        context.getString(R.string.wifi_direct_unsupported)
     }
     private var closed = false
     private var joined = false
     private var connecting = false
     private val channel = checkNotNull(manager.initialize(context, Looper.getMainLooper()) {
-        if (!closed) error("Wi-Fi Direct 服务已断开")
-    }) { "无法初始化 Wi-Fi Direct" }
+        if (!closed) error(context.getString(R.string.wifi_direct_service_disconnected))
+    }) { context.getString(R.string.wifi_direct_init_failed) }
     private var service: WifiP2pDnsSdServiceInfo? = null
     private var request: WifiP2pDnsSdServiceRequest? = null
     private val receiver = object : BroadcastReceiver() {
@@ -46,7 +47,7 @@ internal class WifiDirect(
                 WifiP2pManager.WIFI_P2P_STATE_CHANGED_ACTION -> {
                     if (intent.getIntExtra(WifiP2pManager.EXTRA_WIFI_STATE, -1) ==
                         WifiP2pManager.WIFI_P2P_STATE_DISABLED
-                    ) error("请开启 Wi-Fi 后重试")
+                    ) error(context.getString(R.string.enable_wifi_retry))
                 }
                 WifiP2pManager.WIFI_P2P_PEERS_CHANGED_ACTION -> updatePeers()
                 WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION -> updateConnection()
@@ -62,20 +63,20 @@ internal class WifiDirect(
         }, ContextCompat.RECEIVER_EXPORTED)
         if (Build.VERSION.SDK_INT >= 29) {
             manager.requestP2pState(channel) { state ->
-                if (!closed && state == WifiP2pManager.WIFI_P2P_STATE_DISABLED) error("请开启 Wi-Fi 后重试")
+                if (!closed && state == WifiP2pManager.WIFI_P2P_STATE_DISABLED) error(context.getString(R.string.enable_wifi_retry))
             }
         }
     }
 
     fun discoverPeers() {
-        manager.discoverPeers(channel, action("搜索附近设备", ::updatePeers))
+        manager.discoverPeers(channel, action(context.getString(R.string.discover_peers), ::updatePeers))
     }
 
     fun advertise(token: String, ready: () -> Unit) {
         val entry = WifiP2pDnsSdServiceInfo.newInstance(instance(token), SERVICE, emptyMap())
         service = entry
         // Manual discovery remains available if advertising fails.
-        manager.addLocalService(channel, entry, action("发布扫码邀请", ready, reportFailure = false))
+        manager.addLocalService(channel, entry, action(context.getString(R.string.advertise_invite), ready, reportFailure = false))
     }
 
     fun findSender(token: String, onMatch: (WifiP2pDevice) -> Unit) {
@@ -88,8 +89,8 @@ internal class WifiDirect(
         // The instance-and-type overload queries TXT and does not invoke the service listener.
         val query = WifiP2pDnsSdServiceRequest.newInstance(SERVICE)
         request = query
-        manager.addServiceRequest(channel, query, action("添加邀请搜索", {
-            manager.discoverServices(channel, action("搜索发送设备"))
+        manager.addServiceRequest(channel, query, action(context.getString(R.string.add_invite_search), {
+            manager.discoverServices(channel, action(context.getString(R.string.find_sender)))
         }))
     }
 
@@ -101,7 +102,7 @@ internal class WifiDirect(
             deviceAddress = device.deviceAddress
             wps.setup = WpsInfo.PBC
         }
-        manager.connect(channel, config, action("连接设备", ::updateConnection))
+        manager.connect(channel, config, action(context.getString(R.string.connect_device), ::updateConnection))
     }
 
     private fun updatePeers() {
@@ -135,21 +136,21 @@ internal class WifiDirect(
     ) = object : WifiP2pManager.ActionListener {
         override fun onSuccess() {
             if (!closed) {
-                Log.d(TAG, "$operation：系统已受理")
+                Log.d(TAG, "$operation accepted by system")
                 success()
             }
         }
 
         override fun onFailure(reason: Int) {
             if (closed) return
-            Log.w(TAG, "$operation：系统返回错误 $reason")
+            Log.w(TAG, "$operation rejected by system (reason=$reason)")
             if (reportFailure) {
                 val detail = when (reason) {
-                    WifiP2pManager.BUSY -> "Wi-Fi Direct 正忙"
-                    WifiP2pManager.P2P_UNSUPPORTED -> "设备不支持 Wi-Fi Direct"
-                    else -> "请检查 Wi-Fi 和系统定位开关"
+                    WifiP2pManager.BUSY -> context.getString(R.string.wifi_direct_busy)
+                    WifiP2pManager.P2P_UNSUPPORTED -> context.getString(R.string.wifi_direct_device_unsupported)
+                    else -> context.getString(R.string.check_wifi_and_location)
                 }
-                error("${operation}失败：$detail")
+                error(context.getString(R.string.wifi_operation_failed, operation, detail))
             }
         }
     }

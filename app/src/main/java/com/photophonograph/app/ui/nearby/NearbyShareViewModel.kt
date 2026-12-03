@@ -10,6 +10,8 @@ import androidx.lifecycle.viewModelScope
 import com.photophonograph.app.PhotoApp
 import com.photophonograph.app.R
 import com.photophonograph.app.data.library.PhotoStore
+import com.photophonograph.app.utils.ResourceArgumentException
+import com.photophonograph.app.utils.ResourceIOException
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
@@ -29,7 +31,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 internal class NearbyShareViewModel(application: Application) : AndroidViewModel(application) {
     data class State(
-        val status: String = "准备附近分享",
+        val status: String,
         val offer: ShareInvite? = null,
         val qr: ShareQr? = null,
         val waitingForSender: Boolean = false,
@@ -41,7 +43,7 @@ internal class NearbyShareViewModel(application: Application) : AndroidViewModel
     )
 
     private val app = application as PhotoApp
-    private val mutableState = MutableStateFlow(State())
+    private val mutableState = MutableStateFlow(State(status = app.getString(R.string.nearby_preparing)))
     val state = mutableState.asStateFlow()
     private var wifi: WifiDirect? = null
     private var socket: TransferSocket? = null
@@ -66,11 +68,11 @@ internal class NearbyShareViewModel(application: Application) : AndroidViewModel
         if (invitation?.isCurrent() == false) {
             invitation = null
             approvedInvitation = false
-            showFailure("二维码已过期，请让发送方重试")
+            showFailure(app.getString(R.string.qr_expired_retry_sender))
             return
         }
         stopped = false
-        mutableState.value = State(offer = invitation?.invite)
+        mutableState.value = State(status = app.getString(R.string.nearby_preparing), offer = invitation?.invite)
         val transport = TransferSocket()
         socket = transport
         work = viewModelScope.launch {
@@ -82,7 +84,7 @@ internal class NearbyShareViewModel(application: Application) : AndroidViewModel
                 val files = if (ids.isEmpty()) emptyList() else prepareFiles(ids, directory)
                 val offer = if (files.isEmpty()) null else ShareInvite(
                     ShareInvite.newToken(),
-                    listOf(Build.MANUFACTURER, Build.MODEL).joinToString(" ").trim().take(80).ifEmpty { "Android" },
+                    listOf(Build.MANUFACTURER, Build.MODEL).joinToString(" ").trim().take(80).ifEmpty { app.getString(R.string.fallback_device_name) },
                     files.size, files.sumOf { it.length() },
                 )
                 val connection = CompletableDeferred<Pair<WifiP2pInfo, String?>>()
@@ -94,16 +96,16 @@ internal class NearbyShareViewModel(application: Application) : AndroidViewModel
                     },
                     disconnected = {
                         val state = state.value
-                        if (state.completed != state.offer?.count) stop("Wi-Fi Direct 连接已断开")
+                        if (state.completed != state.offer?.count) stop(app.getString(R.string.wifi_direct_disconnected))
                     },
                     error = { stop(it) },
                 )
                 wifi = direct
                 mutableState.value = State(
                     status = when {
-                        offer != null -> "让对方打开「${app.getString(R.string.receive_phonograph_photos)}」，然后选择设备"
-                        invitation != null -> "正在查找二维码对应的设备"
-                        else -> "等待发送方选择本机"
+                        offer != null -> app.getString(R.string.manual_send_instruction, app.getString(R.string.receive_phonograph_photos))
+                        invitation != null -> app.getString(R.string.finding_qr_device)
+                        else -> app.getString(R.string.waiting_for_sender)
                     },
                     offer = offer ?: invitation?.invite,
                     waitingForSender = offer == null && invitation == null,
@@ -117,26 +119,28 @@ internal class NearbyShareViewModel(application: Application) : AndroidViewModel
                     startConnectionTimeout(ShareQr.LIFETIME_MS)
                 } else if (invitation != null) {
                     direct.findSender(checkNotNull(invitation).invite.token, ::connect)
-                    startConnectionTimeout(message = "未找到二维码对应的设备，请确认发送页仍打开后重试")
+                    startConnectionTimeout(message = app.getString(R.string.qr_device_not_found))
                 } else {
                     direct.discoverPeers()
                 }
 
                 val (info, groupInterface) = connection.await()
                 connectionTimeout?.cancel()
-                mutableState.update { it.copy(status = "已组网，正在连接传输服务", peers = emptyList(), qr = null) }
+                mutableState.update { it.copy(status = app.getString(R.string.connecting_transfer_service), peers = emptyList(), qr = null) }
                 withContext(Dispatchers.IO) {
                     transfer(transport.open(info, groupInterface), directory, offer, files)
                 }
-                mutableState.update { it.copy(status = if (offer != null) "发送完成" else "接收完成", finished = true) }
+                mutableState.update { it.copy(status = if (offer != null) app.getString(R.string.send_complete) else app.getString(R.string.receive_complete), finished = true) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 android.util.Log.w("PhotoPhonograph", "Nearby transfer failed", error)
                 val message = when (error) {
-                    is IllegalArgumentException, is ShareFailure -> error.message ?: "照片传输失败"
-                    is java.net.SocketTimeoutException -> "连接或传输超时"
-                    else -> "照片传输失败，请检查连接和可用存储空间"
+                    is ResourceArgumentException -> app.getString(error.messageRes)
+                    is ResourceIOException -> app.getString(error.messageRes)
+                    is IllegalArgumentException, is ShareFailure -> error.message ?: app.getString(R.string.photo_transfer_failed)
+                    is java.net.SocketTimeoutException -> app.getString(R.string.transfer_timed_out)
+                    else -> app.getString(R.string.transfer_failed_advice)
                 }
                 showFailure(message)
             } finally {
@@ -148,7 +152,7 @@ internal class NearbyShareViewModel(application: Application) : AndroidViewModel
 
     fun receiveQr(incoming: ShareQr) {
         if (ids.isNotEmpty() || !state.value.waitingForSender || !incoming.isCurrent()) return
-        mutableState.update { it.copy(waitingForSender = false, status = "正在读取接收邀请") }
+        mutableState.update { it.copy(waitingForSender = false, status = app.getString(R.string.reading_share_invitation)) }
         closeConnection()
         val previous = work
         viewModelScope.launch {
@@ -157,14 +161,14 @@ internal class NearbyShareViewModel(application: Application) : AndroidViewModel
             invitation = incoming
             approvedInvitation = false
             mutableState.value = State(
-                status = "收到扫码邀请", offer = incoming.invite, confirmation = incoming.invite
+                status = app.getString(R.string.scan_invitation_received), offer = incoming.invite, confirmation = incoming.invite
             )
         }
     }
 
     fun connect(device: WifiP2pDevice) {
         val direct = wifi ?: return
-        mutableState.update { it.copy(status = "正在连接 ${device.deviceName}", peers = emptyList(), qr = null) }
+        mutableState.update { it.copy(status = app.getString(R.string.connecting_device_status, device.deviceName), peers = emptyList(), qr = null) }
         direct.connect(device)
         startConnectionTimeout()
     }
@@ -195,7 +199,7 @@ internal class NearbyShareViewModel(application: Application) : AndroidViewModel
 
     private fun readyToStart() = state.value.confirmation == null && (invitation == null || approvedInvitation)
 
-    fun stop(message: String = "已取消传输") {
+    fun stop(message: String = app.getString(R.string.transfer_cancelled)) {
         if (stopped || state.value.finished) return
         stopped = true
         closeConnection()
@@ -205,7 +209,7 @@ internal class NearbyShareViewModel(application: Application) : AndroidViewModel
 
     private fun startConnectionTimeout(
         timeoutMillis: Long = 40_000,
-        message: String = "连接超时，请重试",
+        message: String = app.getString(R.string.connection_timed_out),
     ) {
         connectionTimeout?.cancel()
         connectionTimeout = viewModelScope.launch {
@@ -226,22 +230,22 @@ internal class NearbyShareViewModel(application: Application) : AndroidViewModel
 
     private fun showFailure(message: String) {
         mutableState.update {
-            val suffix = if (it.completed > 0) "，已完成 ${it.completed} 张" else ""
+            val suffix = if (it.completed > 0) app.getString(R.string.transfer_partial_result, it.completed) else ""
             it.copy(status = message + suffix, qr = null, confirmation = null, waitingForSender = false,
                 peers = emptyList(), finished = true, restartable = it.completed == 0 && readyToStart())
         }
     }
 
     private suspend fun prepareFiles(photoIds: List<String>, directory: File): List<File> {
-        require(photoIds.size in 1..MAX_PHOTOS) { "一次最多分享 $MAX_PHOTOS 张照片" }
+        require(photoIds.size in 1..MAX_PHOTOS) { app.getString(R.string.share_photo_count_limit, MAX_PHOTOS) }
         var total = 0L
         return photoIds.mapIndexed { index, id ->
-            mutableState.update { it.copy(status = "准备照片 ${index + 1}/${photoIds.size}") }
+            mutableState.update { it.copy(status = app.getString(R.string.preparing_photo_progress, index + 1, photoIds.size)) }
             val slot = File(directory, "out-$index")
             withContext(Dispatchers.IO) { check(slot.mkdir()) }
             app.library.prepareNearbyShare(id, slot).also { file ->
                 total += file.length()
-                require(file.length() in 1..MAX_PHOTO_BYTES && total <= MAX_BATCH_BYTES) { "分享文件超过大小限制" }
+                require(file.length() in 1..MAX_PHOTO_BYTES && total <= MAX_BATCH_BYTES) { app.getString(R.string.share_size_limit) }
             }
         }
     }
@@ -254,13 +258,13 @@ internal class NearbyShareViewModel(application: Application) : AndroidViewModel
         if (offer != null) {
             offer.write(output)
             output.flush()
-            mutableState.update { it.copy(status = "等待对方确认接收") }
-            if (!input.readBoolean()) throw ShareFailure("对方未同意接收")
+            mutableState.update { it.copy(status = app.getString(R.string.waiting_for_confirmation)) }
+            if (!input.readBoolean()) throw ShareFailure(app.getString(R.string.receiver_declined))
             files.forEachIndexed { index, file ->
-                mutableState.update { it.copy(status = "正在发送 ${index + 1}/${files.size}") }
+                mutableState.update { it.copy(status = app.getString(R.string.sending_photo_progress, index + 1, files.size)) }
                 output.writeUTF(file.name.take(240))
                 PhotoWire.send(file, output)
-                if (!input.readBoolean()) throw ShareFailure("对方无法保存这张照片")
+                if (!input.readBoolean()) throw ShareFailure(app.getString(R.string.receiver_save_failed))
                 mutableState.update { it.copy(completed = index + 1) }
             }
         } else {
@@ -268,18 +272,18 @@ internal class NearbyShareViewModel(application: Application) : AndroidViewModel
             val accept = if (invitation != null) incoming == invitation?.invite && approvedInvitation else confirm(incoming)
             output.writeBoolean(accept)
             output.flush()
-            if (!accept) throw ShareFailure("已取消接收或邀请已失效")
+            if (!accept) throw ShareFailure(app.getString(R.string.receive_rejected_or_expired))
             var remaining = incoming.bytes
             repeat(incoming.count) { index ->
-                mutableState.update { it.copy(status = "正在接收 ${index + 1}/${incoming.count}") }
+                mutableState.update { it.copy(status = app.getString(R.string.receiving_photo_progress, index + 1, incoming.count)) }
                 val name = input.readUTF().substringAfterLast('/').substringAfterLast('\\')
-                    .filterNot(Char::isISOControl).take(240).ifBlank { "附近照片 ${index + 1}" }
+                    .filterNot(Char::isISOControl).take(240).ifBlank { app.getString(R.string.nearby_photo_name, index + 1) }
                 val file = File(directory, "incoming-$index")
                 try {
                     remaining -= PhotoWire.receive(input, file, remaining)
-                    require(index != incoming.count - 1 || remaining == 0L) { "接收的文件大小与邀请不符" }
+                    require(index != incoming.count - 1 || remaining == 0L) { app.getString(R.string.received_size_mismatch) }
                     val result = app.library.import(Uri.fromFile(file), directory, name)
-                    if (result !is PhotoStore.Import.Ready) throw ShareFailure("对方发送的照片格式不受支持")
+                    if (result !is PhotoStore.Import.Ready) throw ShareFailure(app.getString(R.string.incoming_format_unsupported))
                     app.library.add(result.draft)
                     result.draft.directory.deleteRecursively()
                     mutableState.update { it.copy(completed = index + 1) }
@@ -306,7 +310,7 @@ internal class NearbyShareViewModel(application: Application) : AndroidViewModel
     private suspend fun confirm(incoming: ShareInvite): Boolean = withContext(Dispatchers.Main.immediate) {
         val answer = CompletableDeferred<Boolean>()
         decision = answer
-        mutableState.update { it.copy(status = "等待确认", offer = incoming, confirmation = incoming) }
+        mutableState.update { it.copy(status = app.getString(R.string.waiting_for_confirmation_short), offer = incoming, confirmation = incoming) }
         try {
             withTimeoutOrNull(60_000) { answer.await() } == true
         } finally {

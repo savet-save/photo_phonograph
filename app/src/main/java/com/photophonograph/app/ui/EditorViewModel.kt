@@ -9,6 +9,7 @@ import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.photophonograph.app.PhotoApp
+import com.photophonograph.app.R
 import com.photophonograph.app.audio.Audio
 import com.photophonograph.app.audio.DEFAULT_SEEK_SPEED
 import com.photophonograph.app.audio.MicrophoneRecording
@@ -17,8 +18,8 @@ import com.photophonograph.app.data.library.LibraryPhoto
 import com.photophonograph.app.data.library.OnboardingPhoto
 import com.photophonograph.app.data.library.PhotoStore
 import com.photophonograph.app.data.photo.PhotoContainer
+import com.photophonograph.app.utils.ResourceIOException
 import java.io.File
-import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -33,10 +34,10 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-internal enum class AlbumSort(val label: String, val comparator: Comparator<LibraryPhoto>) {
-    NEWEST("最近添加", compareByDescending<LibraryPhoto> { it.createdAt }.thenBy { it.id }),
-    OLDEST("最早添加", compareBy<LibraryPhoto> { it.createdAt }.thenBy { it.id }),
-    MODIFIED("最近修改", compareByDescending<LibraryPhoto> { it.updatedAt }
+internal enum class AlbumSort(@param:androidx.annotation.StringRes val label: Int, val comparator: Comparator<LibraryPhoto>) {
+    NEWEST(R.string.sort_newest, compareByDescending<LibraryPhoto> { it.createdAt }.thenBy { it.id }),
+    OLDEST(R.string.sort_oldest, compareBy<LibraryPhoto> { it.createdAt }.thenBy { it.id }),
+    MODIFIED(R.string.sort_modified, compareByDescending<LibraryPhoto> { it.updatedAt }
         .thenByDescending { it.createdAt }.thenBy { it.id }),
 }
 
@@ -144,7 +145,7 @@ internal class EditorViewModel(application: Application) : AndroidViewModel(appl
                         throw cancelled
                     } catch (error: Exception) {
                         failed++
-                        if (uris.size == 1) report("无法打开照片", error)
+                        if (uris.size == 1) report(app.getString(R.string.open_photo_failed), error)
                         else Log.w("PhotoPhonograph", "Unable to import selected photo", error)
                     }
                 }
@@ -153,7 +154,7 @@ internal class EditorViewModel(application: Application) : AndroidViewModel(appl
                 importing.value = ImportState()
             }
             if (imported.isNotEmpty()) eventChannel.trySend(Event.OpenPhotos(imported))
-            if (uris.size > 1 && failed > 0) message("有 " + failed + " 张照片无法导入")
+            if (uris.size > 1 && failed > 0) message(app.getString(R.string.import_failed_count, failed))
             else firstWarning?.let(::message)
         }
     }
@@ -201,7 +202,7 @@ internal class EditorViewModel(application: Application) : AndroidViewModel(appl
             recording.value = RecordingState(id, SystemClock.elapsedRealtime())
         } catch (error: Exception) {
             workspace?.let(app.cache::discard)
-            report("无法开始录音", error)
+            report(app.getString(R.string.start_recording_failed), error)
         }
     }
 
@@ -216,16 +217,16 @@ internal class EditorViewModel(application: Application) : AndroidViewModel(appl
                     val stopped = runCatching { active.recording.finish() }
                     try {
                         val value = Audio.durationMs(audio)
-                        if (audio.length() > PhotoContainer.MAX_AUDIO) throw IOException("录音超过容量上限")
+                        if (audio.length() > PhotoContainer.MAX_AUDIO) throw ResourceIOException(R.string.recording_size_limit)
                         value
                     } catch (error: Exception) {
-                        throw IOException("未保存这次录音，请录制一段更长的音频后重试", stopped.exceptionOrNull() ?: error)
+                        throw ResourceIOException(R.string.record_again_longer, stopped.exceptionOrNull() ?: error)
                     }
                 }
                 library.saveRecording(active.id, audio, duration, active.recordedAt, active.overwriteId)
-                message("录音已保存")
+                message(app.getString(R.string.recording_saved))
             } catch (error: Exception) {
-                report("无法保存录音", error)
+                report(app.getString(R.string.save_recording_failed), error)
             } finally {
                 withContext(Dispatchers.IO) { app.cache.discard(active.workspace) }
                 recording.value = null
@@ -233,15 +234,15 @@ internal class EditorViewModel(application: Application) : AndroidViewModel(appl
         }
     }
 
-    fun editTranscript(id: String, trackId: String?, text: String?, title: String) = action("无法保存字幕") {
+    fun editTranscript(id: String, trackId: String?, text: String?, title: String) = action(app.getString(R.string.save_captions_failed)) {
         library.editTranscript(id, trackId, text, title)
     }
 
-    fun saveCaptionBounds(id: String, trackId: String?, bounds: CaptionBounds) = action("无法保存字幕位置") {
+    fun saveCaptionBounds(id: String, trackId: String?, bounds: CaptionBounds) = action(app.getString(R.string.save_caption_position_failed)) {
         library.saveCaptionBounds(id, trackId, bounds)
     }
 
-    fun retryTranscription(id: String, trackId: String) = action("无法重新转写") {
+    fun retryTranscription(id: String, trackId: String) = action(app.getString(R.string.retry_transcript_failed)) {
         library.retryTranscription(id, trackId)
     }
 
@@ -257,17 +258,17 @@ internal class EditorViewModel(application: Application) : AndroidViewModel(appl
                 preferences.edit { ids.forEach { remove(captionSelectionKey(it)) } }
                 success = true
             } catch (error: Exception) {
-                report("无法移除照片", error)
+                report(app.getString(R.string.remove_photo_failed), error)
             } finally {
                 done(success)
             }
         }
     }
 
-    fun export(id: String, uri: Uri? = null, gallery: Boolean = false) = action("无法导出照片") {
+    fun export(id: String, uri: Uri? = null, gallery: Boolean = false) = action(app.getString(R.string.export_photo_failed)) {
         try {
             library.export(id, uri, gallery)
-            message(if (gallery) "已保存到系统图库" else "已保存留声照片")
+            message(if (gallery) app.getString(R.string.saved_to_gallery) else app.getString(R.string.saved_phonograph_photo))
         } catch (error: Exception) {
             if (uri != null) withContext(NonCancellable + Dispatchers.IO) {
                 runCatching { DocumentsContract.deleteDocument(app.contentResolver, uri) }
@@ -276,7 +277,7 @@ internal class EditorViewModel(application: Application) : AndroidViewModel(appl
         }
     }
 
-    fun share(id: String) = action("无法生成分享文件") {
+    fun share(id: String) = action(app.getString(R.string.share_file_failed)) {
         val (file, mime) = library.share(id)
         eventChannel.send(Event.Share(file, mime))
     }
@@ -296,7 +297,7 @@ internal class EditorViewModel(application: Application) : AndroidViewModel(appl
     private fun report(label: String, error: Exception) {
         if (error is CancellationException) throw error
         Log.e("PhotoPhonograph", label, error)
-        val detail = (error as? IOException)?.message?.takeIf { text -> text.any { it in '一'..'龥' } }
+        val detail = (error as? ResourceIOException)?.let { app.getString(it.messageRes) }
         message(detail ?: label)
     }
 

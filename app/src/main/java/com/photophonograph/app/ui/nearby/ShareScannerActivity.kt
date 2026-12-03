@@ -52,9 +52,9 @@ class ShareScannerActivity : ComponentActivity() {
         val toolbar = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(8), dp(8), dp(16), dp(8))
-            addView(iconButton(R.drawable.ic_back, "返回", inkColor, Color.TRANSPARENT, ::finish),
+            addView(iconButton(R.drawable.ic_back, getString(R.string.back), inkColor, Color.TRANSPARENT, ::finish),
                 LinearLayout.LayoutParams(dp(48), dp(48)))
-            addView(label("扫码接收", 22f, bold = true).apply {
+            addView(label(getString(R.string.scan_to_receive), 22f, bold = true).apply {
                 ViewCompat.setAccessibilityHeading(this, true)
             }, LinearLayout.LayoutParams(-1, -2).apply { marginStart = dp(8) })
         }
@@ -73,7 +73,7 @@ class ShareScannerActivity : ComponentActivity() {
         body.addView(cameraFrame, LinearLayout.LayoutParams(side, side))
         val preview = PreviewView(this).apply {
             implementationMode = PreviewView.ImplementationMode.COMPATIBLE
-            contentDescription = "扫码相机预览"
+            contentDescription = getString(R.string.scanner_preview)
         }
         cameraFrame.addView(preview, FrameLayout.LayoutParams(-1, -1))
         cameraFrame.addView(FrameLayout(this).apply {
@@ -83,7 +83,7 @@ class ShareScannerActivity : ComponentActivity() {
                 setStroke(dp(2), Color.WHITE)
             }
         }, FrameLayout.LayoutParams(side * 3 / 4, side * 3 / 4, Gravity.CENTER))
-        val status = label("正在打开相机…", 15f, mutedColor).apply {
+        val status = label(getString(R.string.camera_opening), 15f, mutedColor).apply {
             gravity = Gravity.CENTER
             accessibilityLiveRegion = android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
@@ -112,8 +112,8 @@ class ShareScannerActivity : ComponentActivity() {
                     runOnUiThread {
                         if (!isFinishing && !isDestroyed) {
                             when {
-                                qr == null -> report("请扫描留声照片「附近分享」页上的二维码")
-                                !qr.isCurrent() -> report("二维码已过期，请让发送方重试后再扫码")
+                                qr == null -> report(getString(R.string.unexpected_qr))
+                                !qr.isCurrent() -> report(getString(R.string.qr_expired_scan_again))
                                 else -> {
                                     setResult(RESULT_OK, Intent().putExtra(QR_TEXT, code))
                                     finish()
@@ -124,10 +124,10 @@ class ShareScannerActivity : ComponentActivity() {
                 }
                 provider.bindToLifecycle(this, selector, stream, images)
                 status.setTextColor(accentColor)
-                report("将发送方的二维码放入框内")
+                report(getString(R.string.qr_scan_aim))
             } catch (error: Exception) {
                 android.util.Log.w("PhotoPhonograph", "Unable to open share scanner", error)
-                report("无法打开相机。返回后仍可手动接收照片")
+                report(getString(R.string.scanner_unavailable))
             }
         }, ContextCompat.getMainExecutor(this))
     }

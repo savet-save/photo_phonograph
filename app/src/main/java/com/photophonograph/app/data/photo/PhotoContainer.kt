@@ -1,5 +1,7 @@
 package com.photophonograph.app.data.photo
 
+import com.photophonograph.app.R
+import com.photophonograph.app.utils.ResourceIOException
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
@@ -26,12 +28,12 @@ internal enum class PhotoFormat(val extension: String, val mime: String) {
             try {
                 DataInputStream(input).readFully(header)
             } catch (_: java.io.EOFException) {
-                throw IOException("照片文件不完整")
+                throw ResourceIOException(R.string.incomplete_photo)
             }
             when {
                 header.contentEquals(pngSignature) -> PNG
                 header[0].toInt() == -1 && header[1].toInt() == -40 && header[2].toInt() == -1 -> JPEG
-                else -> throw IOException("请选择 JPG 或 PNG 照片")
+                else -> throw ResourceIOException(R.string.photo_format_required)
             }
         }
     }
@@ -61,7 +63,7 @@ internal object PhotoContainer {
     private val audioNames = (1..MAX_TRACKS).associateWith { if (it == 1) "audio.m4a" else "audio-$it.m4a" }
 
     data class Payload(val audio: Map<Int, File>, val transcript: ByteArray, val manifest: ByteArray)
-    data class Opened(val image: File, val format: PhotoFormat, val payload: Payload?, val warning: String? = null)
+    data class Opened(val image: File, val format: PhotoFormat, val payload: Payload?, @param:androidx.annotation.StringRes val warningRes: Int? = null)
     private data class Locator(
         val imageSize: Long,
         val archiveSize: Long,
@@ -74,14 +76,14 @@ internal object PhotoContainer {
         private var size = 0L
 
         override fun write(value: Int) {
-            if (size >= MAX_ZIP) throw IOException("照片的附加数据过大")
+            if (size >= MAX_ZIP) throw ResourceIOException(R.string.photo_extra_data_too_large)
             destination.write(value)
             checksum.update(value)
             size++
         }
 
         override fun write(bytes: ByteArray, offset: Int, length: Int) {
-            if (length > MAX_ZIP - size) throw IOException("照片的附加数据过大")
+            if (length > MAX_ZIP - size) throw ResourceIOException(R.string.photo_extra_data_too_large)
             destination.write(bytes, offset, length)
             checksum.update(bytes, offset, length)
             size += length
@@ -93,7 +95,7 @@ internal object PhotoContainer {
         require(payload.audio.isNotEmpty() && payload.audio.keys.all(audioNames::containsKey))
         if (payload.audio.values.any { it.length() !in 1..MAX_AUDIO } ||
             payload.transcript.size !in 1..MAX_TRANSCRIPT || payload.manifest.size !in 1..MAX_MANIFEST
-        ) throw IOException("录音或字幕超过文件格式的容量上限")
+        ) throw ResourceIOException(R.string.container_audio_caption_limit)
 
         val target = destination.canonicalFile
         require(image.canonicalFile != target && payload.audio.values.none { it.canonicalFile == target })
@@ -132,7 +134,7 @@ internal object PhotoContainer {
             val image = File(directory, "photo.${format.extension}")
             input.seek(0)
             image.outputStream().buffered().use { output -> copyRange(input, output, locator.imageSize) }
-            val unsupported = Opened(image, format, null, "当前版本无法读取这张照片的录音和字幕")
+            val unsupported = Opened(image, format, null, R.string.container_version_warning)
             if (locator.version !in SINGLE_TRACK_VERSION..MULTI_TRACK_VERSION) return unsupported
 
             try {
@@ -147,18 +149,18 @@ internal object PhotoContainer {
                 return Opened(image, format, payload)
             } catch (_: IOException) {
                 audioNames.values.forEach { File(directory, it).delete() }
-                return Opened(image, format, null, "录音或字幕数据已损坏，已打开原图")
+                return Opened(image, format, null, R.string.container_corrupted_warning)
             }
         }
     }
 
     fun extractAudio(source: File, directory: File, number: Int): File {
         RandomAccessFile(source, "r").use { input ->
-            val locator = readLocator(input) ?: throw IOException("录音无法读取")
-            if (locator.version !in SINGLE_TRACK_VERSION..MULTI_TRACK_VERSION) throw IOException("录音无法读取")
-            val expectedCrc = readZipChecksum(input, locator) ?: throw IOException("录音无法读取")
+            val locator = readLocator(input) ?: throw ResourceIOException(R.string.cannot_read_recording)
+            if (locator.version !in SINGLE_TRACK_VERSION..MULTI_TRACK_VERSION) throw ResourceIOException(R.string.cannot_read_recording)
+            val expectedCrc = readZipChecksum(input, locator) ?: throw ResourceIOException(R.string.cannot_read_recording)
             return readArchive(input, locator, expectedCrc, directory) { archive, tracks ->
-                if (number !in tracks) throw IOException("录音无法读取")
+                if (number !in tracks) throw ResourceIOException(R.string.cannot_read_recording)
                 extractTrack(archive, directory, number)
             }
         }
@@ -213,9 +215,9 @@ internal object PhotoContainer {
 
     fun verify(file: File) {
         RandomAccessFile(file, "r").use { input ->
-            val locator = readLocator(input) ?: throw IOException("照片留音定位区缺失")
-            if (locator.version !in SINGLE_TRACK_VERSION..MULTI_TRACK_VERSION) throw IOException("照片留音版本无效")
-            val expectedCrc = readZipChecksum(input, locator) ?: throw IOException("归档格式或校验算法不受支持")
+            val locator = readLocator(input) ?: throw ResourceIOException(R.string.audio_locator_missing)
+            if (locator.version !in SINGLE_TRACK_VERSION..MULTI_TRACK_VERSION) throw ResourceIOException(R.string.invalid_audio_container_version)
+            val expectedCrc = readZipChecksum(input, locator) ?: throw ResourceIOException(R.string.unsupported_archive_checksum)
             input.seek(locator.imageSize)
             val checksum = CRC32()
             val target = object : OutputStream() {
@@ -223,7 +225,7 @@ internal object PhotoContainer {
                 override fun write(bytes: ByteArray, offset: Int, length: Int) = checksum.update(bytes, offset, length)
             }
             copyRange(input, target, locator.archiveSize)
-            if (checksum.value != expectedCrc) throw IOException("保存时录音和字幕校验失败")
+            if (checksum.value != expectedCrc) throw ResourceIOException(R.string.save_audio_caption_validation_failed)
         }
     }
 
@@ -278,46 +280,46 @@ internal object PhotoContainer {
         val signature = ByteArray(containerSignature.size).also { bytes.get(it) }
         if (!signature.contentEquals(containerSignature)) return null
         if (imageSize !in 8..locatorStart || descriptionSize > locatorStart - imageSize) {
-            throw IOException("照片留音定位区无效")
+            throw ResourceIOException(R.string.invalid_audio_locator)
         }
         return Locator(imageSize, locatorStart - imageSize - descriptionSize, descriptionSize, version)
     }
 
     /** Null means the description is well formed, but its archive or checksum ID is unsupported. */
     private fun readZipChecksum(input: RandomAccessFile, locator: Locator): Long? {
-        if (locator.descriptionSize !in 1..MAX_DESCRIPTION_SIZE.toLong()) throw IOException("描述区长度无效")
+        if (locator.descriptionSize !in 1..MAX_DESCRIPTION_SIZE.toLong()) throw ResourceIOException(R.string.invalid_description_length)
         input.seek(locator.imageSize + locator.archiveSize)
         val description = ByteBuffer.wrap(ByteArray(locator.descriptionSize.toInt()).also { input.readFully(it) })
         var archiveType: Int? = null
         var algorithm: Int? = null
         var checksum: ByteArray? = null
         while (description.hasRemaining()) {
-            if (description.remaining() < TLV_HEADER_SIZE) throw IOException("描述字段头不完整")
+            if (description.remaining() < TLV_HEADER_SIZE) throw ResourceIOException(R.string.incomplete_description_header)
             val type = description.get().toInt() and 0xff
             val length = description.short.toInt() and 0xffff
-            if (length > description.remaining()) throw IOException("描述字段长度超出范围")
+            if (length > description.remaining()) throw ResourceIOException(R.string.description_field_out_of_bounds)
             val end = description.position() + length
             when (type) {
                 ARCHIVE_TYPE -> {
-                    if (archiveType != null || length != 1) throw IOException("归档类型字段无效")
+                    if (archiveType != null || length != 1) throw ResourceIOException(R.string.invalid_archive_type_field)
                     archiveType = description.get().toInt() and 0xff
                 }
                 CHECKSUM_ALGORITHM -> {
-                    if (algorithm != null || length != 1) throw IOException("校验算法字段无效")
+                    if (algorithm != null || length != 1) throw ResourceIOException(R.string.invalid_checksum_algorithm_field)
                     algorithm = description.get().toInt() and 0xff
                 }
                 CHECKSUM_VALUE -> {
-                    if (checksum != null) throw IOException("校验值字段重复")
+                    if (checksum != null) throw ResourceIOException(R.string.duplicate_checksum_field)
                     checksum = ByteArray(length).also { description.get(it) }
                 }
             }
             description.position(end)
         }
-        if (archiveType == null || algorithm == null || checksum == null) throw IOException("缺少必需描述字段")
+        if (archiveType == null || algorithm == null || checksum == null) throw ResourceIOException(R.string.missing_description_fields)
         if (archiveType != ZIP || algorithm != CRC_32) return null
         val archiveLimit = if (locator.version == SINGLE_TRACK_VERSION) MAX_AUDIO + 2L * 1024 * 1024 else MAX_ZIP
         if (locator.archiveSize !in 1..archiveLimit || checksum.size != Int.SIZE_BYTES) {
-            throw IOException("ZIP 长度或校验值长度无效")
+            throw ResourceIOException(R.string.invalid_zip_or_checksum_length)
         }
         return ByteBuffer.wrap(checksum).int.toLong() and 0xffffffffL
     }

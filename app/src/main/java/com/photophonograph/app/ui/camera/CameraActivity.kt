@@ -19,6 +19,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.photophonograph.app.PhotoApp
+import com.photophonograph.app.R
 import com.photophonograph.app.ui.common.dp
 
 class CameraActivity : ComponentActivity() {
@@ -28,16 +29,16 @@ class CameraActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         val content = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
-        val preview = PreviewView(this).apply { contentDescription = "相机预览" }
+        val preview = PreviewView(this).apply { contentDescription = getString(R.string.camera_preview) }
         content.addView(preview, FrameLayout.LayoutParams(-1, -1))
         val status = TextView(this).apply {
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
-            text = "正在打开相机…"
+            text = getString(R.string.camera_opening)
         }
         content.addView(status, FrameLayout.LayoutParams(-1, -2, Gravity.TOP).apply { topMargin = dp(16) })
         val close = Button(this).apply {
-            text = "返回"
+            text = getString(R.string.back)
             setOnClickListener { finish() }
         }
         content.addView(close, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START).apply {
@@ -45,7 +46,7 @@ class CameraActivity : ComponentActivity() {
             bottomMargin = dp(16)
         })
         val take = Button(this).apply {
-            text = "拍摄"
+            text = getString(R.string.capture)
             isEnabled = false
             setOnClickListener { capturePhoto(preview, this, status) }
         }
@@ -74,7 +75,7 @@ class CameraActivity : ComponentActivity() {
                 take.isEnabled = true
             } catch (error: Exception) {
                 android.util.Log.e("PhotoPhonograph", "Camera initialization failed", error)
-                status.text = "本设备无法打开相机"
+                status.text = getString(R.string.camera_unavailable)
             }
         }, executor)
     }
@@ -85,11 +86,11 @@ class CameraActivity : ComponentActivity() {
         val file = try {
             cache.captureFile()
         } catch (_: java.io.IOException) {
-            status.text = "存储空间不足，无法拍照"
+            status.text = getString(R.string.camera_storage_full)
             return
         }
         button.isEnabled = false
-        status.text = "正在拍摄…"
+        status.text = getString(R.string.capturing)
         preview.display?.let { camera.targetRotation = it.rotation }
         val capturedAt = System.currentTimeMillis()
         camera.takePicture(ImageCapture.OutputFileOptions.Builder(file).build(), ContextCompat.getMainExecutor(this),
@@ -106,7 +107,7 @@ class CameraActivity : ComponentActivity() {
 
                 override fun onError(error: ImageCaptureException) {
                     cache.discard(file)
-                    status.text = "拍摄失败，请重试"
+                    status.text = getString(R.string.capture_failed)
                     button.isEnabled = true
                 }
             })

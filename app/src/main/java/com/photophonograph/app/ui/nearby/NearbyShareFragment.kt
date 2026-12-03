@@ -55,20 +55,20 @@ class NearbyShareFragment : Fragment() {
         if (result.resultCode == Activity.RESULT_OK) {
             val qr = result.data?.getStringExtra(ShareScannerActivity.QR_TEXT)?.let(ShareQr::decode)
             if (qr?.isCurrent() == true) model.receiveQr(qr)
-            else view?.let { Snackbar.make(it, "二维码已失效，请重新扫码", Snackbar.LENGTH_SHORT).show() }
+            else view?.let { Snackbar.make(it, getString(R.string.qr_invalid_rescan), Snackbar.LENGTH_SHORT).show() }
         }
     }
 
     private val cameraPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) openScanner()
-        else view?.let { Snackbar.make(it, "允许使用相机后才能扫码，也可手动接收", Snackbar.LENGTH_LONG).show() }
+        else view?.let { Snackbar.make(it, getString(R.string.camera_permission_scan), Snackbar.LENGTH_LONG).show() }
     }
 
     private val wifiPermission =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
             if (grants[requiredPermission()] == true) model.start()
-            else model.stop(if (Build.VERSION.SDK_INT >= 33) "请允许访问附近设备后重试"
-                else "请允许访问精确位置后重试")
+            else model.stop(if (Build.VERSION.SDK_INT >= 33) getString(R.string.nearby_permission_required)
+                else getString(R.string.precise_location_required))
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -90,10 +90,10 @@ class NearbyShareFragment : Fragment() {
         val toolbar = LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(context.dp(8), context.dp(8), context.dp(16), context.dp(8))
-            addView(context.iconButton(R.drawable.ic_back, "返回", inkColor, Color.TRANSPARENT) {
+            addView(context.iconButton(R.drawable.ic_back, getString(R.string.back), inkColor, Color.TRANSPARENT) {
                 findNavController().popBackStack()
             }, LinearLayout.LayoutParams(context.dp(48), context.dp(48)))
-            addView(context.label(if (sending) "附近分享" else getString(R.string.receive_phonograph_photos), 22f, bold = true).apply {
+            addView(context.label(if (sending) getString(R.string.nearby_share) else getString(R.string.receive_phonograph_photos), 22f, bold = true).apply {
                 ViewCompat.setAccessibilityHeading(this, true)
             }, LinearLayout.LayoutParams(-1, -2).apply { marginStart = context.dp(8) })
         }
@@ -128,17 +128,17 @@ class NearbyShareFragment : Fragment() {
             background = context.rounded(Color.WHITE, 22)
             setPadding(context.dp(16), context.dp(18), context.dp(16), context.dp(18))
         }.also { content.addSpaced(it, 14) }
-        qrCard.addView(context.label("让对方扫码接收", 17f, bold = true))
+        qrCard.addView(context.label(getString(R.string.qr_receiver_instruction), 17f, bold = true))
         val qrCode = ShareQrView(context)
         val qrSize = context.dp((resources.configuration.screenWidthDp - 72).coerceIn(120, 236))
         qrCard.addView(qrCode, LinearLayout.LayoutParams(qrSize, qrSize).apply { topMargin = context.dp(8) })
-        qrCard.addView(context.label("对方打开「${getString(R.string.receive_phonograph_photos)}」 → 「扫码接收」", 14f, mutedColor).apply {
+        qrCard.addView(context.label(getString(R.string.qr_open_scanner_instruction, getString(R.string.receive_phonograph_photos), getString(R.string.scan_to_receive)), 14f, mutedColor).apply {
             gravity = Gravity.CENTER
         })
         var displayedQr: ShareQr? = null
 
         val scan = MaterialButton(context).apply {
-            text = "扫码接收"
+            text = getString(R.string.scan_to_receive)
             isAllCaps = false
             minHeight = context.dp(52)
             backgroundTintList = android.content.res.ColorStateList.valueOf(accentColor)
@@ -146,7 +146,7 @@ class NearbyShareFragment : Fragment() {
             setOnClickListener { requestScanner() }
         }.also { content.addSpaced(it, 16) }
 
-        val deviceTitle = context.label("附近设备", 16f, bold = true).apply {
+        val deviceTitle = context.label(getString(R.string.nearby_devices), 16f, bold = true).apply {
             ViewCompat.setAccessibilityHeading(this, true)
         }.also { content.addSpaced(it, 22) }
         val devices = LinearLayout(context).apply {
@@ -156,16 +156,16 @@ class NearbyShareFragment : Fragment() {
             gravity = Gravity.END
             orientation = LinearLayout.VERTICAL
         }.also { content.addSpaced(it, 20) }
-        val cancel = context.actionButton("取消") { model.stop() }.also { actions.addSpaced(it, 0) }
-        val retry = context.actionButton("重试") { startWithPermission() }.also { actions.addSpaced(it, 0) }
-        val album = context.actionButton("查看我的相册") {
+        val cancel = context.actionButton(getString(R.string.cancel)) { model.stop() }.also { actions.addSpaced(it, 0) }
+        val retry = context.actionButton(getString(R.string.retry)) { startWithPermission() }.also { actions.addSpaced(it, 0) }
+        val album = context.actionButton(getString(R.string.open_my_album)) {
             findNavController().popBackStack(R.id.libraryFragment, false)
         }.also { actions.addSpaced(it, 8) }
 
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 model.state.collect { state ->
-                    status.text = if (state.qr != null) "等待对方接收" else state.status
+                    status.text = if (state.qr != null) getString(R.string.waiting_for_receiver) else state.status
                     summary.text = state.offer?.let(::summaryText)
                     summary.isVisible = state.offer != null
                     cancel.isVisible = !state.finished
@@ -183,7 +183,7 @@ class NearbyShareFragment : Fragment() {
                     devices.isVisible = state.peers.isNotEmpty()
                     devices.removeAllViews()
                     state.peers.forEach { peer ->
-                        devices.addSpaced(context.actionButton(peer.deviceName.ifBlank { "附近设备" }) {
+                        devices.addSpaced(context.actionButton(peer.deviceName.ifBlank { getString(R.string.nearby_devices) }) {
                             model.connect(peer)
                         }.apply {
                             gravity = Gravity.START or Gravity.CENTER_VERTICAL
@@ -222,7 +222,7 @@ class NearbyShareFragment : Fragment() {
 
     private fun startWithPermission() {
         if (!requireContext().packageManager.hasSystemFeature(PackageManager.FEATURE_WIFI_DIRECT)) {
-            model.stop("此设备不支持 Wi-Fi Direct")
+            model.stop(getString(R.string.wifi_direct_unsupported))
             return
         }
         val permission = requiredPermission()
@@ -242,7 +242,7 @@ class NearbyShareFragment : Fragment() {
         else Manifest.permission.ACCESS_FINE_LOCATION
 
     private fun summaryText(offer: ShareInvite) =
-        "${offer.count} 张照片 · 约 ${Formatter.formatFileSize(requireContext(), offer.bytes)}"
+        getString(R.string.offer_summary, offer.count, Formatter.formatFileSize(requireContext(), offer.bytes))
 
     private fun renderConfirmation(offer: ShareInvite?) {
         if (offer == displayedOffer) return
@@ -251,10 +251,10 @@ class NearbyShareFragment : Fragment() {
         displayedOffer = offer
         if (offer == null) return
         confirmation = MaterialAlertDialogBuilder(requireContext())
-            .setTitle("接收照片？")
-            .setMessage("来自「${offer.name}」\n${summaryText(offer)}\n将保存到应用内的「我的相册」。")
-            .setNegativeButton("取消") { _, _ -> if (model.answer(false)) startWithPermission() }
-            .setPositiveButton("接收") { _, _ -> if (model.answer(true)) startWithPermission() }
+            .setTitle(getString(R.string.confirm_receive_photos))
+            .setMessage(getString(R.string.confirm_receive_description, offer.name, summaryText(offer)))
+            .setNegativeButton(getString(R.string.cancel)) { _, _ -> if (model.answer(false)) startWithPermission() }
+            .setPositiveButton(getString(R.string.receive)) { _, _ -> if (model.answer(true)) startWithPermission() }
             .setOnCancelListener { if (model.answer(false)) startWithPermission() }
             .show()
     }
@@ -273,7 +273,7 @@ private class ShareQrView(context: android.content.Context) : View(context) {
         }
 
     init {
-        contentDescription = "附近分享二维码"
+        contentDescription = context.getString(R.string.nearby_share_qr)
     }
 
     override fun onDraw(canvas: Canvas) {

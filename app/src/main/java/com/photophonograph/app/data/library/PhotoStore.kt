@@ -9,10 +9,12 @@ import android.os.Build
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.exifinterface.media.ExifInterface
+import com.photophonograph.app.R
 import com.photophonograph.app.audio.Audio
 import com.photophonograph.app.data.photo.PhotoContainer
 import com.photophonograph.app.data.photo.PhotoFormat
 import com.photophonograph.app.data.photo.StaticPhoto
+import com.photophonograph.app.utils.ResourceIOException
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -36,7 +38,7 @@ internal data class PhotoDraft(
     val warning: String? = null,
     val photoTakenAt: Long? = null,
 ) {
-    fun exportName() = "${name.substringBeforeLast('.', name)}-留声.${format.extension}"
+    fun exportName(context: Context) = context.getString(R.string.phonograph_export_filename, name.substringBeforeLast('.', name), format.extension)
 }
 
 internal class PhotoStore(private val context: Context) {
@@ -48,9 +50,9 @@ internal class PhotoStore(private val context: Context) {
     fun import(uri: Uri, workspace: File, filename: String? = null): Import {
         val directory = Files.createTempDirectory(workspace.toPath(), "draft-").toFile()
         try {
-            val name = filename ?: displayName(uri) ?: newPhotoName()
+            val name = filename ?: displayName(uri) ?: newPhotoName(context)
             val source = File(directory, "source")
-            val stream = context.contentResolver.openInputStream(uri) ?: throw IOException("无法读取所选文件")
+            val stream = context.contentResolver.openInputStream(uri) ?: throw ResourceIOException(R.string.read_selected_file_failed)
             stream.use { input -> source.outputStream().buffered().use { input.copyTo(it) } }
             val opened = PhotoContainer.open(source, directory)
             if (opened.image != source) source.delete()
@@ -74,7 +76,7 @@ internal class PhotoStore(private val context: Context) {
                 PhotoFormat.PNG -> Bitmap.CompressFormat.PNG
             }
             image.outputStream().buffered().use {
-                if (!photo.compress(compression, 95, it)) throw IOException("无法生成静态照片")
+                if (!photo.compress(compression, 95, it)) throw ResourceIOException(R.string.create_static_photo_failed)
             }
             val draft = draftFrom(pending.directory, PhotoContainer.Opened(image, pending.format, null), pending.name)
                 .copy(photoTakenAt = photoTakenAt(pending.image))
@@ -87,7 +89,7 @@ internal class PhotoStore(private val context: Context) {
 
     private fun draftFrom(directory: File, opened: PhotoContainer.Opened, name: String): PhotoDraft {
         val draft = PhotoDraft(directory, opened.image, opened.format, decode(opened.image, 1600), name,
-            warning = opened.warning, photoTakenAt = photoTakenAt(opened.image))
+            warning = opened.warningRes?.let(context::getString), photoTakenAt = photoTakenAt(opened.image))
         val payload = opened.payload ?: return draft
         val manifest = readJson(payload.manifest)
         val captions = readJson(payload.transcript)
@@ -119,9 +121,9 @@ internal class PhotoStore(private val context: Context) {
             photoTakenAt = manifest?.optLong("photoTakenAt", Long.MIN_VALUE)?.takeUnless { it == Long.MIN_VALUE }
                 ?: draft.photoTakenAt,
             warning = when {
-                recordings.isEmpty() -> "录音无法播放，已打开原图"
-                recordings.size < payload.audio.size -> "部分录音无法播放"
-                missingCaption -> "字幕无法读取，录音仍可播放"
+                recordings.isEmpty() -> context.getString(R.string.original_without_audio)
+                recordings.size < payload.audio.size -> context.getString(R.string.partial_audio_unplayable)
+                missingCaption -> context.getString(R.string.caption_unreadable_audio_playable)
                 else -> draft.warning
             },
         )
@@ -144,7 +146,7 @@ internal class PhotoStore(private val context: Context) {
         destination: File,
         photoTakenAt: Long?,
     ) {
-        if (recordings.isEmpty()) throw IOException("请先录音")
+        if (recordings.isEmpty()) throw ResourceIOException(R.string.record_before_export)
         val first = recordings.first().track
         val (transcript, manifest) = if (recordings.size == 1 && first.number == 1) {
             first.caption.toJson().put("language", "zh-CN").put("position", "top") to trackManifest(first)
@@ -173,7 +175,7 @@ internal class PhotoStore(private val context: Context) {
         .put("transcriptStatus", track.status.name.lowercase())
         .put("recordedAt", track.recordedAt)
 
-    fun saveToGallery(file: File, draft: PhotoDraft): Uri = saveToGallery(file, draft.format, draft.exportName())
+    fun saveToGallery(file: File, draft: PhotoDraft): Uri = saveToGallery(file, draft.format, draft.exportName(context))
 
     fun saveToGallery(file: File, format: PhotoFormat, name: String): Uri {
         check(Build.VERSION.SDK_INT >= 29)
@@ -181,16 +183,16 @@ internal class PhotoStore(private val context: Context) {
         val values = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, name)
             put(MediaStore.Images.Media.MIME_TYPE, format.mime)
-            put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/照片留声机")
+            put(MediaStore.Images.Media.RELATIVE_PATH, context.getString(R.string.gallery_directory, context.getString(R.string.app_name)))
             put(MediaStore.Images.Media.IS_PENDING, 1)
         }
         val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-            ?: throw IOException("无法在图库创建文件")
+            ?: throw ResourceIOException(R.string.create_gallery_file_failed)
         try {
             copyToUri(file, uri)
             values.clear()
             values.put(MediaStore.Images.Media.IS_PENDING, 0)
-            if (resolver.update(uri, values, null, null) != 1) throw IOException("无法发布到图库")
+            if (resolver.update(uri, values, null, null) != 1) throw ResourceIOException(R.string.publish_to_gallery_failed)
             return uri
         } catch (error: Exception) {
             runCatching { resolver.delete(uri, null, null) }
@@ -199,7 +201,7 @@ internal class PhotoStore(private val context: Context) {
     }
 
     fun copyToUri(file: File, uri: Uri) {
-        val target = context.contentResolver.openOutputStream(uri, "w") ?: throw IOException("无法写入目标文件")
+        val target = context.contentResolver.openOutputStream(uri, "w") ?: throw ResourceIOException(R.string.write_target_file_failed)
         target.use { output -> file.inputStream().use { it.copyTo(output) } }
     }
 
@@ -248,7 +250,7 @@ internal class PhotoStore(private val context: Context) {
         private val exifDateFormat = DateTimeFormatter.ofPattern("uuuu:MM:dd HH:mm:ss")
             .withResolverStyle(ResolverStyle.STRICT)
 
-        fun newPhotoName(): String =
-            "照片-${LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))}.jpg"
+        private fun newPhotoName(context: Context): String =
+            context.getString(R.string.generated_photo_filename, LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")))
     }
 }

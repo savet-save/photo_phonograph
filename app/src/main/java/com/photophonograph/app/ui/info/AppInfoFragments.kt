@@ -43,7 +43,7 @@ class SettingsFragment : Fragment() {
     private val model: EditorViewModel by activityViewModels()
 
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, state: Bundle?): View =
-        InfoPage(requireContext(), "设置") { findNavController().popBackStack() }
+        InfoPage(requireContext(), getString(R.string.settings)) { findNavController().popBackStack() }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         val page = view as InfoPage
@@ -51,51 +51,55 @@ class SettingsFragment : Fragment() {
         val cache = (requireActivity().application as PhotoApp).cache
         val scope = viewLifecycleOwner.lifecycleScope
 
-        page.heading("播放")
+        page.heading(context.getString(R.string.settings_playback))
         val speeds = listOf(1.5f, DEFAULT_SEEK_SPEED, 3f, 4f)
-        fun speedLabel(speed: Float) = speed.toString().removeSuffix(".0") + "x"
-        fun speedTitle() = "快进速度 · " + speedLabel(model.seekSpeed)
+        fun speedLabel(speed: Float) = context.getString(R.string.speed_multiplier, speed.toString().removeSuffix(".0"))
+        fun speedTitle() = context.getString(R.string.fast_forward_current, speedLabel(model.seekSpeed))
         val playbackSpeed = context.actionButton(speedTitle()) {}.apply { id = R.id.playback_seek_speed }
         page.body.addView(playbackSpeed, LinearLayout.LayoutParams(-2, -2))
+        page.body.addView(
+            context.label(context.getString(R.string.fast_forward_help), 14f, mutedColor),
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = context.dp(8) },
+        )
         playbackSpeed.setOnClickListener {
             MaterialAlertDialogBuilder(context)
-                .setTitle("快进速度")
+                .setTitle(context.getString(R.string.fast_forward_speed))
                 .setSingleChoiceItems(speeds.map(::speedLabel).toTypedArray(), speeds.indexOf(model.seekSpeed)) { dialog, index ->
                     model.seekSpeed = speeds[index]
                     playbackSpeed.text = speedTitle()
                     dialog.dismiss()
                 }
-                .setNegativeButton("取消", null)
+                .setNegativeButton(context.getString(R.string.cancel), null)
                 .show()
         }
 
-        page.heading("存储", topMargin = 28)
-        val size = context.label("正在计算可清理缓存…", 16f, bold = true).apply {
+        page.heading(context.getString(R.string.settings_storage), topMargin = 28)
+        val size = context.label(context.getString(R.string.cache_calculating), 16f, bold = true).apply {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
         fun showSize(bytes: Long) {
-            size.text = "可清理缓存 · " + context.formatFileBytes(bytes)
+            size.text = context.getString(R.string.cache_clearable, context.formatFileBytes(bytes))
         }
         page.body.addView(size, LinearLayout.LayoutParams(-1, -2).apply { topMargin = context.dp(10) })
-        page.body.addView(context.label("清理临时文件和用于分享的副本。", 14f, mutedColor).apply {
+        page.body.addView(context.label(context.getString(R.string.cache_cleanup_description), 14f, mutedColor).apply {
             setPadding(0, context.dp(5), 0, 0)
         })
-        val clear = context.actionButton("清理缓存") {}.apply {
+        val clear = context.actionButton(context.getString(R.string.cache_clear)) {}.apply {
             id = R.id.clear_cache
             isEnabled = false
         }
         page.body.addView(clear, LinearLayout.LayoutParams(-2, -2).apply { topMargin = context.dp(12) })
         clear.setOnClickListener {
             clear.isEnabled = false
-            size.text = "正在清理缓存…"
+            size.text = context.getString(R.string.cache_clearing)
             scope.launch {
                 val result = cache.clear()
                 showSize(result.remainingBytes)
                 val freed = context.formatFileBytes(result.freedBytes)
                 model.message(when {
-                    result.remainingBytes > 0 -> "已释放 " + freed + "，还有部分缓存可重试清理"
-                    result.freedBytes > 0 -> "已清理 " + freed
-                    else -> "缓存已清空"
+                    result.remainingBytes > 0 -> context.getString(R.string.cache_partially_cleared, freed)
+                    result.freedBytes > 0 -> context.getString(R.string.cache_cleared, freed)
+                    else -> context.getString(R.string.cache_empty)
                 })
                 clear.isEnabled = true
             }
@@ -113,7 +117,7 @@ class AboutFragment : Fragment() {
 
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, state: Bundle?): View {
         val context = requireContext()
-        return InfoPage(context, "关于") { findNavController().popBackStack() }.apply {
+        return InfoPage(context, context.getString(R.string.about)) { findNavController().popBackStack() }.apply {
             heading(context.getString(R.string.app_name))
             body.addView(context.label("", 14f, accentColor).apply {
                 id = R.id.about_version
@@ -127,18 +131,18 @@ class AboutFragment : Fragment() {
                 setBackgroundResource(ripple.resourceId)
             },
                 LinearLayout.LayoutParams(-2, -2).apply { topMargin = context.dp(8) })
-            body.addView(context.label("为照片录音，在设备上离线转写，并分享包含录音和字幕的原图。", 16f),
+            body.addView(context.label(context.getString(R.string.about_description), 16f),
                 LinearLayout.LayoutParams(-1, -2).apply { topMargin = context.dp(18) })
-            heading("开源许可", topMargin = 28)
-            body.addView(context.label("BSD 3-Clause License\n© 2026 savet-save", 14f, mutedColor),
+            heading(context.getString(R.string.open_source_license), topMargin = 28)
+            body.addView(context.label(context.getString(R.string.license_notice), 14f, mutedColor),
                 LinearLayout.LayoutParams(-1, -2).apply { topMargin = context.dp(8) })
-            heading("离线转写模型", topMargin = 28)
-            body.addView(context.label("中文 Zipformer Small CTC · INT8 ONNX\n发布者 csukuangfj · Apache-2.0", 14f, mutedColor),
+            heading(context.getString(R.string.offline_transcription_model), topMargin = 28)
+            body.addView(context.label(context.getString(R.string.model_attribution), 14f, mutedColor),
                 LinearLayout.LayoutParams(-1, -2).apply { topMargin = context.dp(8) })
-            body.addView(context.actionButton("查看模型来源与许可证", ::showModelLicense),
+            body.addView(context.actionButton(context.getString(R.string.view_model_license), ::showModelLicense),
                 LinearLayout.LayoutParams(-2, -2).apply { topMargin = context.dp(12) })
-            body.addView(context.actionButton("GitHub 项目主页") {
-                openGitHub(Uri.parse(PROJECT_GITHUB_URL), "无法打开 GitHub 项目主页")
+            body.addView(context.actionButton(context.getString(R.string.github_project)) {
+                openGitHub(Uri.parse(PROJECT_GITHUB_URL), context.getString(R.string.github_project_failed))
             }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = context.dp(12) })
         }
     }
@@ -148,27 +152,27 @@ class AboutFragment : Fragment() {
         val context = view.context
         val installed = context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
         val version = view.findViewById<TextView>(R.id.about_version)
-        val versionText = "版本 " + installed
+        val versionText = context.getString(R.string.app_version, installed)
         val dotSize = context.dp(8)
         val updateDot = context.rounded(accentColor, 4).apply { setBounds(0, 0, dotSize, dotSize) }
         fun render(state: ReleaseUpdateViewModel.State) {
             val checking = state == ReleaseUpdateViewModel.State.Checking
             val available = state as? ReleaseUpdateViewModel.State.Available
-            version.text = if (checking) versionText + " · 检查中…" else versionText
+            version.text = if (checking) context.getString(R.string.app_version_checking, installed) else versionText
             version.isEnabled = !checking
             version.setCompoundDrawablesRelative(null, null, updateDot.takeIf { available != null }, null)
             ViewCompat.setStateDescription(version, when {
-                available != null -> "可更新至 " + available.tag
-                checking -> "正在检查更新"
-                else -> "点击检查更新"
+                available != null -> context.getString(R.string.app_version_available, available.tag)
+                checking -> context.getString(R.string.checking_updates)
+                else -> context.getString(R.string.check_updates)
             })
         }
         version.setOnClickListener {
             val state = updates.state.value
             if (state is ReleaseUpdateViewModel.State.Available) {
-                openGitHub(state.page, "无法打开 GitHub 发布页")
+                openGitHub(state.page, context.getString(R.string.github_release_failed))
             } else {
-                updates.check(installed, model::message)
+                updates.check(context.resources, installed, model::message)
             }
         }
         render(updates.state.value)
@@ -190,9 +194,9 @@ class AboutFragment : Fragment() {
         val notice = context.assets.open("licenses/zipformer-small-ctc-zh-int8.txt").bufferedReader().use { it.readText() }
         val license = context.assets.open("licenses/sherpa-onnx.txt").bufferedReader().use { it.readText() }
         MaterialAlertDialogBuilder(context)
-            .setTitle("模型来源与许可证")
+            .setTitle(context.getString(R.string.model_license))
             .setMessage(notice.trimEnd() + "\n\n" + license.trim())
-            .setPositiveButton("关闭", null)
+            .setPositiveButton(context.getString(R.string.close), null)
             .show()
             .findViewById<TextView>(android.R.id.message)?.setTextIsSelectable(true)
     }
@@ -210,7 +214,7 @@ private class InfoPage(context: Context, title: String, goBack: () -> Unit) : Li
         val toolbar = LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(context.dp(8), context.dp(8), context.dp(16), context.dp(8))
-            addView(context.iconButton(R.drawable.ic_back, "返回相册", inkColor, Color.TRANSPARENT, goBack),
+            addView(context.iconButton(R.drawable.ic_back, context.getString(R.string.back_to_album), inkColor, Color.TRANSPARENT, goBack),
                 LayoutParams(context.dp(48), context.dp(48)))
             addView(context.label(title, 22f, bold = true).apply {
                 ViewCompat.setAccessibilityHeading(this, true)

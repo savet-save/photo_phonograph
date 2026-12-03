@@ -17,6 +17,7 @@ import androidx.core.view.WindowInsetsCompat
 import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.button.MaterialButton
+import com.photophonograph.app.R
 import com.photophonograph.app.data.library.LibraryPhoto
 import com.photophonograph.app.data.library.TranscriptStatus
 import com.photophonograph.app.utils.audioTime
@@ -102,16 +103,16 @@ internal fun Context.showActions(title: String, actions: List<Pair<String, () ->
     dialog.show()
 }
 
-internal fun LibraryPhoto.audioSummary(): String {
+internal fun LibraryPhoto.audioSummary(context: Context): String {
     val tracks = tracks
     val summary = when (tracks.size) {
-        0 -> return "未录音"
+        0 -> return context.getString(R.string.not_recorded)
         1 -> audioTime(tracks.single().durationMs)
-        else -> "${tracks.size} 条音轨"
+        else -> context.getString(R.string.track_count, tracks.size)
     }
     return when {
-        tracks.any { it.status == TranscriptStatus.PENDING } -> "$summary · 待转写"
-        tracks.all { it.status == TranscriptStatus.FAILED } -> "$summary · 未识别字幕"
+        tracks.any { it.status == TranscriptStatus.PENDING } -> context.getString(R.string.audio_summary_pending, summary)
+        tracks.all { it.status == TranscriptStatus.FAILED } -> context.getString(R.string.audio_summary_unrecognized, summary)
         else -> summary
     }
 }

@@ -1,5 +1,6 @@
 package com.photophonograph.app.data.photo
 
+import com.photophonograph.app.R
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
@@ -18,7 +19,7 @@ class PhotoContainerTest {
     private val original = byteArrayOf(-1, -40, -1, -32, 0, 2, -1, -39)
     private val transcript = """{"text":"你好，照片"}""".toByteArray()
     private val manifest = """{"durationMs":13000,"transcriptStatus":"edited"}""".toByteArray()
-    private val unsupportedWarning = "当前版本无法读取这张照片的录音和字幕"
+    private val unsupportedWarning = R.string.container_version_warning
 
     @Test
     fun zipDescriptionAndLocatorMatchVersionOneLayout() {
@@ -55,7 +56,7 @@ class PhotoContainerTest {
     fun unknownFutureVersionKeepsOriginalPhoto() {
         val (file) = createPhoto()
         replaceDescription(file, version = 3) { byteArrayOf(3, 0, -1) }
-        assertEquals(unsupportedWarning, assertOriginalOnly(file).warning)
+        assertEquals(unsupportedWarning, assertOriginalOnly(file).warningRes)
     }
 
     @Test
@@ -69,7 +70,7 @@ class PhotoContainerTest {
         val result = PhotoContainer.open(file, temp.newFolder())
         assertArrayEquals(original, result.image.readBytes())
         assertArrayEquals(audio, checkNotNull(result.payload).audio.getValue(1).readBytes())
-        assertNull(result.warning)
+        assertNull(result.warningRes)
     }
 
     @Test
@@ -78,7 +79,7 @@ class PhotoContainerTest {
         replaceDescription(file) {
             byteArrayOf(1, 0, 1, 1, 2, 0, 1, 127, 3, 0, 8) + ByteArray(8)
         }
-        assertEquals(unsupportedWarning, assertOriginalOnly(file).warning)
+        assertEquals(unsupportedWarning, assertOriginalOnly(file).warningRes)
     }
 
     @Test
@@ -124,7 +125,7 @@ class PhotoContainerTest {
         val result = PhotoContainer.open(file, temp.newFolder())
         assertArrayEquals(original, result.image.readBytes())
         assertNull(result.payload)
-        assertNotNull(result.warning)
+        assertNotNull(result.warningRes)
         return result
     }
 

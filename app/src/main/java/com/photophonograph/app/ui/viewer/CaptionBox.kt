@@ -59,7 +59,7 @@ internal class CaptionBox(context: Context) : FrameLayout(context) {
         clipToOutline = true
         isVisible = false
         addView(body, LayoutParams(-1, -2))
-        ViewCompat.addAccessibilityAction(body, "调整字幕位置与大小") { _, _ ->
+        ViewCompat.addAccessibilityAction(body, context.getString(R.string.adjust_caption_bounds)) { _, _ ->
             requestEdit()
             true
         }

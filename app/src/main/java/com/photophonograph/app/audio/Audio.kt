@@ -9,9 +9,10 @@ import android.media.MediaMetadataRetriever
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.SystemClock
+import com.photophonograph.app.R
 import com.photophonograph.app.data.photo.PhotoContainer
+import com.photophonograph.app.utils.ResourceIOException
 import java.io.File
-import java.io.IOException
 import java.nio.ByteOrder
 
 internal class MicrophoneRecording private constructor(
@@ -66,7 +67,7 @@ internal object Audio {
         try {
             retriever.setDataSource(file.absolutePath)
             return retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                ?.toLongOrNull()?.takeIf { it > 0 } ?: throw IOException("录音为空或无法播放")
+                ?.toLongOrNull()?.takeIf { it > 0 } ?: throw ResourceIOException(R.string.audio_empty_or_unplayable)
         } finally {
             retriever.release()
         }
@@ -78,10 +79,10 @@ internal object Audio {
             extractor.setDataSource(file.absolutePath)
             val track = (0 until extractor.trackCount).firstOrNull {
                 extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
-            } ?: throw IOException("文件中没有可识别的音轨")
+            } ?: throw ResourceIOException(R.string.audio_track_missing)
             val format = extractor.getTrackFormat(track)
             extractor.selectTrack(track)
-            val mime = format.getString(MediaFormat.KEY_MIME) ?: throw IOException("音频格式无效")
+            val mime = format.getString(MediaFormat.KEY_MIME) ?: throw ResourceIOException(R.string.invalid_audio_format)
             val decoder = MediaCodec.createDecoderByType(mime)
             try {
                 decoder.configure(format, null, null, 0)
@@ -138,7 +139,7 @@ internal object Audio {
                             buffer.limit(info.offset + info.size)
                             val channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
                             val rate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-                            if (channels !in 1..8 || rate <= 0) throw IOException("音频采样格式无效")
+                            if (channels !in 1..8 || rate <= 0) throw ResourceIOException(R.string.invalid_audio_sampling)
                             val encoding = if (format.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
                                 format.getInteger(MediaFormat.KEY_PCM_ENCODING)
                             } else {
@@ -155,7 +156,7 @@ internal object Audio {
                                     repeat(channels) { sum += buffer.float }
                                     sum / channels
                                 }
-                                else -> throw IOException("不支持的 PCM 编码")
+                                else -> throw ResourceIOException(R.string.unsupported_pcm)
                             }
                             if (samples.isNotEmpty()) accept(samples, rate)
                         }
@@ -166,7 +167,7 @@ internal object Audio {
                     lastProgress = SystemClock.elapsedRealtime()
                 }
             }
-            if (SystemClock.elapsedRealtime() - lastProgress > 5000) throw IOException("音频解码超时")
+            if (SystemClock.elapsedRealtime() - lastProgress > 5000) throw ResourceIOException(R.string.audio_decode_timeout)
         }
     }
 }

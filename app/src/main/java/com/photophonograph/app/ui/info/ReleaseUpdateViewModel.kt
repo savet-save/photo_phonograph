@@ -4,6 +4,7 @@ import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.photophonograph.app.R
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
@@ -34,31 +35,31 @@ internal class ReleaseUpdateViewModel(
     private val update = MutableStateFlow<State>(State.Idle)
     val state = update.asStateFlow()
 
-    fun check(installedVersion: String, message: (String) -> Unit) {
+    fun check(resources: android.content.res.Resources, installedVersion: String, message: (String) -> Unit) {
         if (update.value != State.Idle) return
         update.value = State.Checking
         viewModelScope.launch {
             try {
                 val tag = latestTag()
                 if (tag == null) {
-                    message("暂无公开的正式发布")
+                    message(resources.getString(R.string.no_public_release))
                     return@launch
                 }
                 val comparison = compareReleaseVersions(tag, installedVersion)
                 when {
-                    comparison == null -> message("无法识别发布版本号")
+                    comparison == null -> message(resources.getString(R.string.invalid_release_version))
                     comparison > 0 -> {
                         update.value = State.Available(tag)
-                        message("发现新版本 " + tag)
+                        message(resources.getString(R.string.new_version_found, tag))
                     }
-                    else -> message("当前已是最新版本")
+                    else -> message(resources.getString(R.string.already_latest_version))
                 }
             } catch (error: IOException) {
                 Log.w("PhotoPhonograph", "Release check failed", error)
-                message("检查更新失败，请稍后重试")
+                message(resources.getString(R.string.check_updates_failed))
             } catch (error: JSONException) {
                 Log.w("PhotoPhonograph", "Invalid release response", error)
-                message("无法读取发布信息")
+                message(resources.getString(R.string.read_release_failed))
             } finally {
                 if (update.value == State.Checking) update.value = State.Idle
             }

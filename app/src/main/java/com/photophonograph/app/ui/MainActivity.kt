@@ -78,10 +78,10 @@ class MainActivity : AppCompatActivity() {
         recordingPhoto = null
         recordingOverwriteId = null
         if (allowed && photo != null) model.startRecording(photo, overwriteId)
-        else if (!allowed) model.message("开启麦克风权限后可以录音")
+        else if (!allowed) model.message(getString(R.string.microphone_permission_record))
     }
     private val cameraPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
-        if (allowed) launchCamera() else model.message("开启相机权限后可以拍照")
+        if (allowed) launchCamera() else model.message(getString(R.string.camera_permission_capture))
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -167,10 +167,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     internal fun addPhoto() {
-        showActions("添加照片", listOf(
-            "选照片" to ::selectPhotos,
-            "拍照" to ::requestCamera,
-            "打开文件" to { openDocument.launch(arrayOf("image/jpeg", "image/png")) },
+        showActions(getString(R.string.add_photos), listOf(
+            getString(R.string.pick_photos) to ::selectPhotos,
+            getString(R.string.take_photo) to ::requestCamera,
+            getString(R.string.open_file) to { openDocument.launch(arrayOf("image/jpeg", "image/png")) },
         ))
     }
 
@@ -193,17 +193,17 @@ class MainActivity : AppCompatActivity() {
 
     internal fun exportChoices(photo: LibraryPhoto) {
         val options = buildList {
-            if (Build.VERSION.SDK_INT >= 29) add("保存到系统图库" to { model.export(photo.id, gallery = true) })
-            add("另存为文件" to {
+            if (Build.VERSION.SDK_INT >= 29) add(getString(R.string.save_to_gallery) to { model.export(photo.id, gallery = true) })
+            add(getString(R.string.save_as_file) to {
                 exportPhoto = photo.id
                 when (photo.format) {
-                    PhotoFormat.JPEG -> jpegDocument.launch(photo.exportName())
-                    PhotoFormat.PNG -> pngDocument.launch(photo.exportName())
+                    PhotoFormat.JPEG -> jpegDocument.launch(photo.exportName(this@MainActivity))
+                    PhotoFormat.PNG -> pngDocument.launch(photo.exportName(this@MainActivity))
                 }
             })
-            add("分享留声照片" to { model.share(photo.id) })
+            add(getString(R.string.share_phonograph_photo) to { model.share(photo.id) })
         }
-        showActions(if (photo.hasPendingTranscription) "导出当前版本" else "导出留声照片", options)
+        showActions(if (photo.hasPendingTranscription) getString(R.string.export_current_version) else getString(R.string.export_phonograph_photo), options)
     }
 
     private fun saveDocument(uri: Uri?) {
@@ -237,10 +237,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun confirmStaticCopy(name: String) {
         staticCopyDialog = MaterialAlertDialogBuilder(this)
-            .setTitle("生成静态照片")
-            .setMessage("「" + name + "」包含动态画面或扩展图像。生成静态副本后可以添加留声。")
-            .setPositiveButton("生成副本") { _, _ -> model.resolveStaticCopy(true) }
-            .setNegativeButton("取消") { _, _ -> model.resolveStaticCopy(false) }
+            .setTitle(getString(R.string.create_static_photo))
+            .setMessage(getString(R.string.static_photo_explanation, name))
+            .setPositiveButton(getString(R.string.create_copy)) { _, _ -> model.resolveStaticCopy(true) }
+            .setNegativeButton(getString(R.string.cancel)) { _, _ -> model.resolveStaticCopy(false) }
             .setOnCancelListener { model.resolveStaticCopy(false) }
             .show().apply { setOnDismissListener { staticCopyDialog = null } }
     }
@@ -253,7 +253,7 @@ class MainActivity : AppCompatActivity() {
             clipData = ClipData.newUri(contentResolver, event.file.name, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        startActivity(Intent.createChooser(share, "分享留声照片"))
+        startActivity(Intent.createChooser(share, getString(R.string.share_phonograph_photo)))
     }
 
     override fun onStop() {

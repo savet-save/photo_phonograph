@@ -123,9 +123,9 @@ class LibraryFragment : Fragment() {
             album.actions.isVisible = editing
             album.cancel.isEnabled = !deleting
             album.delete.isEnabled = selected.isNotEmpty() && !deleting
-            album.delete.text = "删除（${selected.size}）"
+            album.delete.text = getString(R.string.delete_count, selected.size)
             album.share.isEnabled = selected.isNotEmpty() && !deleting
-            album.share.text = "分享（${selected.size}）"
+            album.share.text = getString(R.string.share_count, selected.size)
             adapter.editing = editing
             for (index in 0 until album.gallery.childCount) {
                 adapter.bindSelection(album.gallery.getChildViewHolder(album.gallery.getChildAt(index)) as AlbumAdapter.Tile)
@@ -182,10 +182,10 @@ class LibraryFragment : Fragment() {
             val ids = selected.toSet()
             if (ids.isEmpty() || deleting) return@setOnClickListener
             MaterialAlertDialogBuilder(requireContext())
-                .setTitle("从相册移除 ${ids.size} 张照片？")
-                .setMessage("应用内保存的照片、录音和字幕会一并移除。手机里的原始照片不会受影响。")
-                .setNegativeButton("取消", null)
-                .setPositiveButton("删除") { _, _ ->
+                .setTitle(getString(R.string.album_remove_count, ids.size))
+                .setMessage(getString(R.string.album_remove_explanation))
+                .setNegativeButton(getString(R.string.cancel), null)
+                .setPositiveButton(getString(R.string.delete)) { _, _ ->
                     deleting = true
                     renderSelection()
                     model.removePhotos(ids) { success ->
@@ -230,7 +230,7 @@ class LibraryFragment : Fragment() {
         scope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch {
-                    model.albumSort.collect { album.sort.text = "${it.label} ▾" }
+                    model.albumSort.collect { album.sort.text = getString(R.string.album_sort_dropdown, getString(it.label)) }
                 }
                 launch {
                     model.photos.collect { photos ->
@@ -246,7 +246,7 @@ class LibraryFragment : Fragment() {
 }
 
 private class AlbumView(context: Context) : DrawerLayout(context) {
-    val openMenu = context.iconButton(R.drawable.ic_menu, "打开侧边菜单", inkColor, Color.TRANSPARENT) {}.apply {
+    val openMenu = context.iconButton(R.drawable.ic_menu, context.getString(R.string.open_drawer), inkColor, Color.TRANSPARENT) {}.apply {
         id = R.id.album_menu
     }
     val navigation = NavigationView(context).apply {
@@ -255,8 +255,8 @@ private class AlbumView(context: Context) : DrawerLayout(context) {
             setPadding(context.dp(20), context.dp(24), context.dp(20), context.dp(12))
         })
         menu.add(Menu.NONE, R.id.nearbyShareFragment, 0, R.string.receive_phonograph_photos).setIcon(R.drawable.ic_receive)
-        menu.add(Menu.NONE, R.id.settingsFragment, 1, "设置").setIcon(R.drawable.ic_settings)
-        menu.add(Menu.NONE, R.id.aboutFragment, 2, "关于").setIcon(R.drawable.ic_info)
+        menu.add(Menu.NONE, R.id.settingsFragment, 1, context.getString(R.string.settings)).setIcon(R.drawable.ic_settings)
+        menu.add(Menu.NONE, R.id.aboutFragment, 2, context.getString(R.string.about)).setIcon(R.drawable.ic_info)
     }
     val gallery = RecyclerView(context).apply {
         id = R.id.album_grid
@@ -264,17 +264,17 @@ private class AlbumView(context: Context) : DrawerLayout(context) {
         setPadding(context.dp(12), context.dp(4), context.dp(12), context.dp(88))
         clipToPadding = false
     }
-    val empty: TextView = context.label("还没有照片\n点「添加照片」开始留声", 16f, mutedColor).apply {
+    val empty: TextView = context.label(context.getString(R.string.album_empty), 16f, mutedColor).apply {
         gravity = Gravity.CENTER
         setLineSpacing(context.dp(6).toFloat(), 1f)
         setPadding(context.dp(20), 0, context.dp(20), context.dp(80))
     }
     val add = ExtendedFloatingActionButton(context).apply {
-        text = "添加照片"
+        text = context.getString(R.string.add_photos)
         setIconResource(R.drawable.ic_add)
     }
     val sort = Button(context, null, android.R.attr.borderlessButtonStyle)
-    val cancel = Button(context, null, android.R.attr.borderlessButtonStyle).apply { text = "取消" }
+    val cancel = Button(context, null, android.R.attr.borderlessButtonStyle).apply { text = context.getString(R.string.cancel) }
     val share = Button(context, null, android.R.attr.borderlessButtonStyle)
     val delete = Button(context, null, android.R.attr.borderlessButtonStyle)
     val actions = LinearLayout(context).apply {
@@ -292,7 +292,7 @@ private class AlbumView(context: Context) : DrawerLayout(context) {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(paperColor)
         }
-        val title = context.label("我的相册", 28f, bold = true).apply {
+        val title = context.label(context.getString(R.string.my_album), 28f, bold = true).apply {
             ViewCompat.setAccessibilityHeading(this, true)
         }
         val toolbar = LinearLayout(context).apply {
@@ -423,7 +423,7 @@ private class AlbumAdapter(
         tile.marker.isVisible = editing
         tile.circle.setColor(if (checked) Color.WHITE else Color.TRANSPARENT)
         tile.itemView.isSelected = editing && checked
-        ViewCompat.setStateDescription(tile.itemView, if (!editing) null else if (checked) "已选中" else "未选中")
+        ViewCompat.setStateDescription(tile.itemView, if (!editing) null else if (checked) tile.itemView.context.getString(R.string.selected) else tile.itemView.context.getString(R.string.not_selected))
     }
     private val thumbnails = object : LruCache<String, Bitmap>(8 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap) = value.byteCount
@@ -437,8 +437,10 @@ private class AlbumAdapter(
         val photo = getItem(position)
         holder.request?.cancel()
         holder.title.text = photo.name
-        holder.status.text = photo.audioSummary()
-        holder.itemView.contentDescription = photo.name + "，" + photo.audioSummary()
+        val context = holder.itemView.context
+        val summary = photo.audioSummary(context)
+        holder.status.text = summary
+        holder.itemView.contentDescription = context.getString(R.string.album_photo_description, photo.name, summary)
         holder.photoId = photo.id
         holder.image.transitionName = "album-photo-${photo.id}"
         bindSelection(holder)

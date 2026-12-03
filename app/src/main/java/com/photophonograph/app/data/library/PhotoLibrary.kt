@@ -9,9 +9,11 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.workDataOf
 import com.photophonograph.app.PhotoProcessingWorker
+import com.photophonograph.app.R
 import com.photophonograph.app.audio.Audio
 import com.photophonograph.app.data.photo.PhotoContainer
 import com.photophonograph.app.data.photo.PhotoFormat
+import com.photophonograph.app.utils.ResourceIOException
 import java.io.Closeable
 import java.io.File
 import java.io.IOException
@@ -44,7 +46,7 @@ internal class PhotoLibrary(private val context: Context, private val dao: Libra
 
     suspend fun prepareNearbyShare(id: String, workspace: File): File {
         val (photo, output) = prepareExport(id, workspace, allowStatic = true)
-        val filename = if (photo.hasAudio) photo.exportName() else photo.name
+        val filename = if (photo.hasAudio) photo.exportName(context) else photo.name
         return withContext(Dispatchers.IO) {
             val safeName = filename.substringAfterLast('/').substringAfterLast('\\')
                 .filterNot(Char::isISOControl).take(80)
@@ -75,7 +77,7 @@ internal class PhotoLibrary(private val context: Context, private val dao: Libra
         }
 
         val image = installAsset(OnboardingPhoto.IMAGE_ASSET, "original.png")
-        val tracks = OnboardingPhoto.captions.mapIndexed { index, caption ->
+        val tracks = OnboardingPhoto.captions(context).mapIndexed { index, caption ->
             val number = index + 1
             val trackId = "$id-$number"
             val audio = installAsset(OnboardingPhoto.audioAsset(number), audioName(trackId))
@@ -84,7 +86,7 @@ internal class PhotoLibrary(private val context: Context, private val dao: Libra
         }
         val now = System.currentTimeMillis()
         val photo = LibraryPhoto(
-            id = id, name = OnboardingPhoto.NAME, format = PhotoFormat.PNG, imageName = image.name,
+            id = id, name = context.getString(R.string.onboarding_filename), format = PhotoFormat.PNG, imageName = image.name,
             createdAt = now, updatedAt = now, storedTracks = tracks, pendingWork = newId(),
         )
         dao.insert(photo)
@@ -93,7 +95,7 @@ internal class PhotoLibrary(private val context: Context, private val dao: Libra
 
     private fun markOnboardingAdded() {
         if (!onboarding.edit().putBoolean("guide_added", true).commit()) {
-            throw IOException("无法保存引导照片状态")
+            throw ResourceIOException(R.string.save_onboarding_state_failed)
         }
     }
 
@@ -126,7 +128,7 @@ internal class PhotoLibrary(private val context: Context, private val dao: Libra
         val old = find(id)
         val tracks = old.tracks
         val replaced = overwriteId?.let { old.findTrack(it) }
-        val number = replaced?.number ?: tracks.nextTrackNumber() ?: throw IOException("最多保存 4 条音轨")
+        val number = replaced?.number ?: tracks.nextTrackNumber() ?: throw ResourceIOException(R.string.max_tracks_saved)
         val audioId = newId()
         val name = audioName(audioId)
         val saved = File(directory(id), name)
@@ -156,7 +158,7 @@ internal class PhotoLibrary(private val context: Context, private val dao: Libra
         onDisk {
             val old = find(id)
             val track = trackId?.let { old.findTrack(it) }
-            if (track == null && old.hasAudio) throw IOException("录音已更新，请重试")
+            if (track == null && old.hasAudio) throw ResourceIOException(R.string.recording_updated_retry)
             val previous = track?.caption ?: old.standaloneCaption
             val caption = update(previous)
             if (previous == caption) return@onDisk null
@@ -195,7 +197,7 @@ internal class PhotoLibrary(private val context: Context, private val dao: Libra
     suspend fun details(id: String): Details = onDisk {
         val photo = find(id)
         val file = image(photo)
-        if (!file.isFile) throw IOException("无法读取照片详情")
+        if (!file.isFile) throw ResourceIOException(R.string.read_photo_details_failed)
         Details(photo, file.length(), photo.photoTakenAt ?: store.photoTakenAt(file))
     }
 
@@ -269,7 +271,7 @@ internal class PhotoLibrary(private val context: Context, private val dao: Libra
         try {
             val (photo, file) = prepareExport(id, temp)
             withContext(Dispatchers.IO) {
-                if (gallery) store.saveToGallery(file, photo.format, photo.exportName())
+                if (gallery) store.saveToGallery(file, photo.format, photo.exportName(context))
                 else store.copyToUri(file, checkNotNull(uri))
             }
         } finally {
@@ -282,7 +284,7 @@ internal class PhotoLibrary(private val context: Context, private val dao: Libra
         try {
             val directory = withContext(Dispatchers.IO) { cache.shareWorkspace().also { workspace = it } }
             val (photo, file) = prepareExport(id, directory)
-            val named = File(directory, photo.exportName())
+            val named = File(directory, photo.exportName(context))
             withContext(Dispatchers.IO) { Files.move(file.toPath(), named.toPath()) }
             cache.release(directory)
             return named to photo.format.mime
@@ -330,7 +332,7 @@ internal class PhotoLibrary(private val context: Context, private val dao: Libra
         val output = File(workspace, "output")
         val (entry, snapshot) = onDisk {
             val photo = find(id)
-            if (!allowStatic && !photo.hasAudio) throw IOException("请先录音")
+            if (!allowStatic && !photo.hasAudio) throw ResourceIOException(R.string.record_before_export)
             if (photo.pendingWork == null) {
                 image(photo).copyTo(output)
                 photo to null
@@ -356,7 +358,7 @@ internal class PhotoLibrary(private val context: Context, private val dao: Libra
         val recordings = photo.tracks.map { track ->
             val audio = track.draftAudioName?.let { name ->
                 File(directory(photo.id), name).copyTo(File(workspace, name))
-            } ?: opened.payload?.audio?.get(track.number) ?: throw IOException("录音无法读取")
+            } ?: opened.payload?.audio?.get(track.number) ?: throw ResourceIOException(R.string.cannot_read_recording)
             TrackRecording(track, audio)
         }
         return PhotoParts(photo, original, recordings)
@@ -375,9 +377,9 @@ internal class PhotoLibrary(private val context: Context, private val dao: Libra
         }
     }
 
-    private suspend fun find(id: String) = dao.find(id) ?: throw IOException("照片已移出相册")
+    private suspend fun find(id: String) = dao.find(id) ?: throw ResourceIOException(R.string.photo_removed)
     private fun LibraryPhoto.findTrack(id: String) = tracks.firstOrNull { it.id == id }
-        ?: throw IOException("录音已更新，请重试")
+        ?: throw ResourceIOException(R.string.recording_updated_retry)
     private fun LibraryPhoto.replaceTrack(track: AudioTrack) = withTracks(tracks.map {
         if (it.id == track.id) track else it
     })

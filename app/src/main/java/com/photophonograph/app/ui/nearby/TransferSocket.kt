@@ -1,6 +1,9 @@
 package com.photophonograph.app.ui.nearby
 
 import android.net.wifi.p2p.WifiP2pInfo
+import com.photophonograph.app.R
+import com.photophonograph.app.utils.ResourceArgumentException
+import com.photophonograph.app.utils.ResourceIOException
 import java.io.Closeable
 import java.io.DataInputStream
 import java.io.DataOutputStream
@@ -27,7 +30,7 @@ internal class TransferSocket : Closeable {
         if (info.isGroupOwner) {
             val localAddress = groupInterface?.let(NetworkInterface::getByName)
                 ?.inetAddresses?.toList()?.firstOrNull { it is Inet4Address }
-                ?: throw IOException("无法获取 Wi-Fi Direct 组的本机地址")
+                ?: throw ResourceIOException(R.string.wifi_direct_address_unavailable)
             val server = synchronized(lock) {
                 check(!closed)
                 ServerSocket().also { listener = it }
@@ -40,7 +43,7 @@ internal class TransferSocket : Closeable {
                 synchronized(lock) {
                     if (closed) {
                         accepted.close()
-                        throw IOException("连接已取消")
+                        throw ResourceIOException(R.string.connection_cancelled)
                     }
                     socket = accepted
                 }
@@ -61,7 +64,7 @@ internal class TransferSocket : Closeable {
                 delay(400)
             }
         }
-        throw IOException("无法连接对方的传输服务")
+        throw ResourceIOException(R.string.connect_transfer_service_failed)
     }
 
     override fun close() = synchronized(lock) {
@@ -84,8 +87,8 @@ internal object PhotoWire {
         output.writeInt(ShareInvite.VERSION)
         output.writeBoolean(sending)
         output.flush()
-        require(input.readInt() == MAGIC && input.readInt() == ShareInvite.VERSION) { "对方的分享协议不兼容" }
-        require(input.readBoolean() != sending) { "请在一台设备上打开接收照片" }
+        checkTransfer(input.readInt() == MAGIC && input.readInt() == ShareInvite.VERSION, R.string.incompatible_share_protocol)
+        checkTransfer(input.readBoolean() != sending, R.string.open_receive_on_one_device)
     }
 
     fun send(file: File, output: DataOutputStream) {
@@ -99,12 +102,16 @@ internal object PhotoWire {
 
     fun receive(input: DataInputStream, file: File, remaining: Long): Long {
         val length = input.readLong()
-        require(length in 1..minOf(remaining, MAX_PHOTO_BYTES)) { "收到的照片大小无效" }
+        checkTransfer(length in 1..minOf(remaining, MAX_PHOTO_BYTES), R.string.invalid_received_photo_size)
         val digest = file.outputStream().buffered().use { copy(input, it, length) }
         val expected = ByteArray(32)
         input.readFully(expected)
-        require(MessageDigest.isEqual(digest, expected)) { "照片校验失败" }
+        checkTransfer(MessageDigest.isEqual(digest, expected), R.string.photo_checksum_failed)
         return length
+    }
+
+    private fun checkTransfer(valid: Boolean, @androidx.annotation.StringRes messageRes: Int) {
+        if (!valid) throw ResourceArgumentException(messageRes)
     }
 
     private fun copy(source: InputStream, destination: OutputStream, length: Long): ByteArray {
@@ -113,7 +120,7 @@ internal object PhotoWire {
         var remaining = length
         while (remaining > 0) {
             val count = source.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
-            if (count < 0) throw EOFException("照片传输中断")
+            if (count < 0) throw EOFException("Photo stream ended before its declared length")
             destination.write(buffer, 0, count)
             hash.update(buffer, 0, count)
             remaining -= count

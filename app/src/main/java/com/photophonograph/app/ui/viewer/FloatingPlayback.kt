@@ -67,7 +67,7 @@ internal class FloatingPlayback(context: Context) : FrameLayout(context) {
 
     val timeline = SeekBar(context).apply {
         max = 1000
-        contentDescription = "播放进度"
+        contentDescription = context.getString(R.string.playback_progress)
         layoutDirection = LAYOUT_DIRECTION_LTR
         // Keep the full thumb inside the seek bar at both ends of the track.
         val thumbRadius = ((thumb?.intrinsicWidth ?: 0) + 1) / 2
@@ -123,7 +123,7 @@ internal class FloatingPlayback(context: Context) : FrameLayout(context) {
         pausedTime.setTextColor(if (hasProgress) elapsedColor else foregroundColor)
         val text = if (expanded) "" else time
         if (button.text.toString() != text) button.text = text
-        val description = if (playing) "暂停" else "播放 $time"
+        val description = if (playing) context.getString(R.string.pause) else context.getString(R.string.play_at_time, time)
         if (button.contentDescription != description) button.contentDescription = description
         button.setTextColor(if (hasProgress) elapsedColor else foregroundColor)
         timeline.progress = (fraction.coerceIn(0f, 1f) * timeline.max).roundToInt()

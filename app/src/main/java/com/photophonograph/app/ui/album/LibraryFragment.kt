@@ -31,6 +31,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.fragment.findNavController
+import androidx.navigation.navOptions
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
@@ -160,8 +161,17 @@ class LibraryFragment : Fragment() {
         album.add.setOnClickListener { host.addPhoto() }
         album.openMenu.setOnClickListener { album.openDrawer(GravityCompat.START) }
         album.navigation.setNavigationItemSelectedListener { item ->
-            album.closeDrawer(GravityCompat.START, false)
-            findNavController().navigate(item.itemId)
+            val nav = findNavController()
+            if (nav.currentDestination?.id != R.id.libraryFragment) return@setNavigationItemSelectedListener false
+            album.closeDrawer(GravityCompat.START)
+            nav.navigate(item.itemId, null, navOptions {
+                anim {
+                    enter = R.animator.album_page_fade_in
+                    exit = R.animator.album_page_fade_out
+                    popEnter = R.animator.album_page_fade_in
+                    popExit = R.animator.album_page_fade_out
+                }
+            })
             true
         }
         val drawerBack = host.onBackPressedDispatcher.addCallback(viewLifecycleOwner, enabled = false) {

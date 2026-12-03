@@ -22,6 +22,8 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.isVisible
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.activityViewModels
+import androidx.fragment.app.viewModels
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -61,10 +63,18 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToLong
 
+internal class ViewerPlaybackState : ViewModel() {
+    data class Entry(val photoId: String, val trackId: String, val state: PhotoPlayer.State)
+
+    var pending: Entry? = null
+}
+
 class PhotoViewerFragment : Fragment() {
     private data class CaptionEdit(val box: CaptionBox, val photoId: String, val trackId: String?)
 
     private val model: EditorViewModel by activityViewModels()
+    private val retainedPlayback: ViewerPlaybackState by viewModels()
+    private var pausedPlayback: ViewerPlaybackState.Entry? = null
     private var selectedId: String? = null
     private var selected: LibraryPhoto? = null
     private var player: PhotoPlayer? = null
@@ -196,6 +206,13 @@ class PhotoViewerFragment : Fragment() {
         }
         selected = photo
         if (photo != null) selectedId = photo.id
+        if (photo != null) {
+            val entry = retainedPlayback.pending
+            retainedPlayback.pending = null
+            if (entry?.photoId == photo.id && activeTrackId == entry.trackId) {
+                player?.restore(entry.photoId, entry.trackId, entry.state)
+            }
+        }
         captionEdit?.let {
             if (photo == null || it.photoId != photo.id || !photo.hasCaption(it.trackId)) {
                 finishCaptionEdit(save = false)
@@ -581,13 +598,28 @@ class PhotoViewerFragment : Fragment() {
     }
 
     override fun onPause() {
+        val photoId = selected?.id
+        val trackId = activeTrackId
+        val state = player?.snapshot()
+        pausedPlayback = if (photoId != null && trackId != null && state != null) {
+            ViewerPlaybackState.Entry(
+                photoId, trackId,
+                fastForward?.let { state.copy(position = it.startPosition, playing = it.wasPlaying, atEnd = false) }
+                    ?: state,
+            )
+        } else null
         finishFastForward(commit = false, allowResume = false)
         player?.pause()
-        model.stopRecording()
         super.onPause()
     }
 
     override fun onDestroyView() {
+        if (activity?.isChangingConfigurations == true) {
+            retainedPlayback.pending = pausedPlayback
+        } else {
+            model.stopRecording()
+        }
+        pausedPlayback = null
         val ui = view as? ViewerView
         captionSelection?.dismiss()
         captionEdit?.box?.finishEdit(save = false)

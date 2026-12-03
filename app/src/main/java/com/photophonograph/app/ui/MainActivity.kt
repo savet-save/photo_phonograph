@@ -239,9 +239,9 @@ class MainActivity : AppCompatActivity() {
         startActivity(Intent.createChooser(share, "分享留声照片"))
     }
 
-    override fun onPause() {
-        model.stopRecording()
-        super.onPause()
+    override fun onStop() {
+        if (!isChangingConfigurations) model.stopRecording()
+        super.onStop()
     }
 
     override fun onDestroy() {

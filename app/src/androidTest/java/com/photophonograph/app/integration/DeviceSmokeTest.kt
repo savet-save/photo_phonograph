@@ -294,6 +294,8 @@ class DeviceSmokeTest {
                 sendTouch(tap, MotionEvent.ACTION_DOWN, trackBounds.exactCenterY(), trackBounds.exactCenterX())
                 sendTouch(tap, MotionEvent.ACTION_UP, trackBounds.exactCenterY(), trackBounds.exactCenterX())
                 untilPlaybackStarts(screen)
+                screen.recreate()
+                untilPlaybackStarts(screen)
                 screen.onActivity { activity ->
                     val play = activity.findViewById<MaterialButton>(R.id.photo_playback)
                     assertTrue((play.parent as FloatingPlayback).timeline.progress >= 400)
@@ -303,6 +305,15 @@ class DeviceSmokeTest {
                     assertTrue(control.pausedTime.isShown)
                     assertNotEquals(Color.WHITE, control.pausedTime.currentTextColor)
                     assertEquals(control.bottom, activity.findViewById<View>(R.id.record_photo).bottom)
+                }
+                screen.recreate()
+                untilDisplayed(screen, "已恢复暂停进度", match = { it == audioTime(duration / 2) ||
+                    it == audioTime(duration / 2 + 1000) || it == audioTime(duration / 2 + 2000) })
+                screen.onActivity { activity ->
+                    val play = activity.findViewById<MaterialButton>(R.id.photo_playback)
+                    val control = play.parent as FloatingPlayback
+                    assertTrue(control.pausedTime.isShown)
+                    assertTrue(control.timeline.progress >= 400)
                 }
                 screen.onActivity { activity ->
                     assertTrue(activity.findViewById<View>(R.id.record_photo).performClick())
@@ -1109,6 +1120,48 @@ class DeviceSmokeTest {
             }
         } finally {
             app.library.delete(ids)
+        }
+    }
+
+    @Test
+    fun activeRecordingSurvivesRecreationAndSavesOneTrack(): Unit = runBlocking {
+        val app = instrumentation.targetContext.applicationContext as PhotoApp
+        instrumentation.uiAutomation.grantRuntimePermission(app.packageName, android.Manifest.permission.RECORD_AUDIO)
+        val source = temp.newFile("recording-rotation.png")
+        val bitmap = Bitmap.createBitmap(48, 32, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLUE) }
+        source.outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+        bitmap.recycle()
+        val draft = (PhotoStore(app).import(Uri.fromFile(source), temp.newFolder()) as PhotoStore.Import.Ready).draft
+        val saved = app.library.add(draft)
+        try {
+            ActivityScenario.launch<MainActivity>(Intent(app, MainActivity::class.java)).use { screen ->
+                untilDisplayed(screen, "我的相册")
+                screen.onActivity { it.showPhoto(saved.id) }
+                untilDisplayed(screen, "1 张照片", match = { it.matches(Regex("\\d+ / \\d+")) })
+                var startedAt: Long? = null
+                screen.onActivity { activity ->
+                    assertTrue(activity.findViewById<View>(R.id.record_photo).performClick())
+                    startedAt = ViewModelProvider(activity)[EditorViewModel::class.java].recordingState.value?.since
+                    assertNotNull(startedAt)
+                }
+                screen.recreate()
+                untilDisplayed(screen, "已恢复的录音计时", match = { it.matches(Regex("\\d{2}:\\d{2}")) })
+                SystemClock.sleep(1_100)
+                screen.onActivity { activity ->
+                    assertEquals(startedAt, ViewModelProvider(activity)[EditorViewModel::class.java].recordingState.value?.since)
+                    val record = activity.findViewById<View>(R.id.record_photo)
+                    assertEquals("停止录音", record.contentDescription)
+                    assertTrue(record.performClick())
+                }
+                val recorded = withTimeout(15_000) {
+                    app.library.photos.first { photos -> photos.any { it.id == saved.id && it.hasAudio } }
+                        .first { it.id == saved.id }
+                }
+                assertEquals(1, recorded.tracks.size)
+                assertTrue(recorded.tracks.single().durationMs >= 1_000)
+            }
+        } finally {
+            app.library.delete(saved.id)
         }
     }
 

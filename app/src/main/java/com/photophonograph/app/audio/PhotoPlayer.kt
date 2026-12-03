@@ -32,6 +32,20 @@ internal class PhotoPlayer(
     val playing get() = ready && player?.isPlaying == true
     val position: Long get() = if (ready) player?.currentPosition?.toLong() ?: 0 else startPosition ?: 0
 
+    data class State(val position: Long, val playing: Boolean, val hasStarted: Boolean, val atEnd: Boolean)
+
+    fun snapshot() = State(position, playing || (loading && autoPlay), hasStarted, atEnd)
+
+    fun restore(photoId: String, audioId: String, state: State) {
+        hasStarted = state.hasStarted
+        atEnd = state.atEnd
+        if (state.atEnd) {
+            refresh()
+        } else if (state.playing || state.hasStarted || state.position > 0) {
+            jump(photoId, audioId, state.position, state.playing)
+        }
+    }
+
     fun toggle(photoId: String, audioId: String) {
         if (loading) return
         val loaded = player
@@ -45,6 +59,7 @@ internal class PhotoPlayer(
             refresh()
             return
         }
+        atEnd = false
         prepare(photoId, audioId, play = true)
     }
 

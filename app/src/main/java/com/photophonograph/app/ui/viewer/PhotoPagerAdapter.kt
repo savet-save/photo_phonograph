@@ -12,6 +12,7 @@ import androidx.recyclerview.widget.RecyclerView
 import com.photophonograph.app.data.library.LibraryPhoto
 import com.photophonograph.app.data.library.PhotoCaption
 import com.photophonograph.app.data.library.PhotoLibrary
+import com.photophonograph.app.ui.CaptionVisibility
 import com.photophonograph.app.ui.common.PhotoDiff
 import com.photophonograph.app.ui.common.dp
 import com.photophonograph.app.ui.common.viewerColor
@@ -26,22 +27,22 @@ internal const val STANDALONE_CAPTION_NUMBER = 0
 internal class PhotoPagerAdapter(
     private val library: PhotoLibrary,
     private val scope: CoroutineScope,
+    private var captionVisibility: CaptionVisibility,
     private val hiddenCaptionNumbers: (String) -> Set<Int>,
     private val editCaption: (String, String?, CaptionBox) -> Unit,
 ) : ListAdapter<LibraryPhoto, PhotoPagerAdapter.Page>(PhotoDiff) {
     private data class CaptionPreview(val photoId: String, val hidden: Set<Int>)
 
     private val attachedPages = mutableSetOf<Page>()
-    private var captionsVisible = false
     private var preview: CaptionPreview? = null
     fun resetZoom(photoId: String) {
         attachedPages.firstOrNull { it.id == photoId }?.view?.photo?.resetZoom()
     }
 
-    fun showCaptions(visible: Boolean) {
-        if (captionsVisible == visible) return
-        captionsVisible = visible
-        notifyItemRangeChanged(0, itemCount, CaptionVisibility)
+    fun showCaptions(visibility: CaptionVisibility) {
+        if (captionVisibility == visibility) return
+        captionVisibility = visibility
+        notifyItemRangeChanged(0, itemCount, CaptionVisibilityChanged)
     }
 
     fun previewCaptions(photoId: String, hidden: Set<Int>?) {
@@ -77,7 +78,7 @@ internal class PhotoPagerAdapter(
     }
 
     override fun onBindViewHolder(holder: Page, position: Int, payloads: MutableList<Any>) {
-        if (payloads.isNotEmpty() && payloads.all { it == CaptionVisibility }) {
+        if (payloads.isNotEmpty() && payloads.all { it == CaptionVisibilityChanged }) {
             bindCaption(holder, getItem(position))
         } else {
             super.onBindViewHolder(holder, position, payloads)
@@ -120,10 +121,10 @@ internal class PhotoPagerAdapter(
         } else {
             tracks.filterNot { it.number in hidden }.associate { it.id to it.caption }
         }
-        page.view.setCaptions(captions, captionsVisible || draft != null)
+        page.view.setCaptions(captions, captionVisibility.forPhoto(photo.id) || draft != null)
     }
 
-    private data object CaptionVisibility
+    private data object CaptionVisibilityChanged
 }
 
 internal class PhotoPageView(context: Context) : FrameLayout(context) {

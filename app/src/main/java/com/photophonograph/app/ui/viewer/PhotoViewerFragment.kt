@@ -81,7 +81,8 @@ class PhotoViewerFragment : Fragment() {
         val ui = view as ViewerView
         val scope = viewLifecycleOwner.lifecycleScope
         val host = requireActivity() as MainActivity
-        val adapter = PhotoPagerAdapter(model.library, scope, model::hiddenCaptionNumbers, ::beginCaptionEdit)
+        val adapter = PhotoPagerAdapter(model.library, scope, model.captionVisibility.value,
+            model::hiddenCaptionNumbers, ::beginCaptionEdit)
         ui.pager.adapter = adapter
         (ui.pager.getChildAt(0) as? RecyclerView)?.itemAnimator = null
         val importOrder = requireArguments().getStringArray(IMPORT_ORDER).orEmpty()
@@ -110,7 +111,7 @@ class PhotoViewerFragment : Fragment() {
         ui.back.setOnClickListener { findNavController().popBackStack() }
         ui.previous.setOnClickListener { ui.pager.setCurrentItem(ui.pager.currentItem - 1, true) }
         ui.next.setOnClickListener { ui.pager.setCurrentItem(ui.pager.currentItem + 1, true) }
-        ui.captions.setOnClickListener { model.toggleCaptions() }
+        ui.captions.setOnClickListener { selected?.let { model.toggleCaptions(it.id) } }
         ui.captions.setOnLongClickListener {
             val photo = selected ?: return@setOnLongClickListener false
             showCaptionSelection(photo, ui, adapter)
@@ -168,10 +169,10 @@ class PhotoViewerFragment : Fragment() {
                     }
                 } }
                 launch { model.recordingState.collect { render() } }
-                launch { model.captionsVisible.collect { visible ->
-                    if (!visible) finishCaptionEdit(save = false)
+                launch { model.captionVisibility.collect { visibility ->
+                    if (!visibility.forPhoto(selected?.id)) finishCaptionEdit(save = false)
                     updateCaptionButton(ui)
-                    adapter.showCaptions(visible)
+                    adapter.showCaptions(visibility)
                 } }
                 launch { while (true) {
                     updateTime(ui)
@@ -506,7 +507,7 @@ class PhotoViewerFragment : Fragment() {
             if (photo.hasAudio) photo.tracks.any { it.caption.text.isNotBlank() }
             else photo.standaloneCaption.text.isNotBlank()
         } == true
-        val checked = available && model.captionsVisible.value
+        val checked = available && model.captionVisibility.value.forPhoto(selected?.id)
         // MaterialButton only updates its checked state while enabled.
         if (available) ui.captions.isEnabled = true
         ui.captions.isChecked = checked

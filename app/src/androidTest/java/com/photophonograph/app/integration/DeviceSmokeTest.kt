@@ -57,6 +57,7 @@ import com.photophonograph.app.data.library.AudioTrack
 import com.photophonograph.app.data.library.CaptionBounds
 import com.photophonograph.app.data.library.LibraryDatabase
 import com.photophonograph.app.data.library.LibraryPhoto
+import com.photophonograph.app.data.library.OnboardingPhoto
 import com.photophonograph.app.data.library.PhotoCaption
 import com.photophonograph.app.data.library.PhotoStore
 import com.photophonograph.app.data.library.TranscriptStatus
@@ -417,6 +418,50 @@ class DeviceSmokeTest {
             SystemClock.sleep(50)
         } while (SystemClock.elapsedRealtime() < deadline)
         throw AssertionError("System bars did not reach the expected state (fullscreen=$fullscreen, orientation=$orientation)")
+    }
+
+    @Test
+    fun onboardingPhotoShowsItsCaptionsAndPlaysTheBundledNarration() = runBlocking {
+        val app = instrumentation.targetContext.applicationContext as PhotoApp
+        val library = app.library
+        val sample = withTimeout(10_000) {
+            library.photos.mapNotNull { photos -> photos.firstOrNull { it.id == OnboardingPhoto.ID } }.first()
+        }
+        library.installOnboardingPhoto()
+        assertEquals(1, library.photos.first().count { it.id == sample.id })
+        assertEquals(OnboardingPhoto.NAME, sample.name)
+        assertEquals(OnboardingPhoto.captions, sample.tracks.map { it.caption })
+        assertEquals(listOf(1, 2), sample.tracks.map { it.number })
+        sample.tracks.forEach { track ->
+            assertTrue(track.durationMs > 0)
+            val bundled = app.assets.open(OnboardingPhoto.audioAsset(track.number)).use { it.readBytes() }
+            library.openAudio(sample.id, track.id).use { assertArrayEquals(bundled, it.file.readBytes()) }
+        }
+
+        ActivityScenario.launch<MainActivity>(Intent(app, MainActivity::class.java)).use { screen ->
+            untilDisplayed(screen, OnboardingPhoto.NAME)
+            screen.onActivity { activity ->
+                val title = checkNotNull(activity.window.decorView.findText(OnboardingPhoto.NAME))
+                assertTrue((title.parent.parent as View).performClick())
+            }
+            photoViewport(screen, OnboardingPhoto.NAME)
+            val (first, second) = OnboardingPhoto.captions
+            untilDisplayed(screen, first.text)
+            untilDisplayed(screen, second.text)
+
+            assertEquals(captionArea(screen, first.text), enterCaptionEdit(screen, first.text))
+            screen.onActivity { assertTrue(it.window.decorView.findText("取消")?.performClick() == true) }
+            screen.onActivity { assertTrue(it.findViewById<View>(R.id.caption_toggle).performLongClick()) }
+            checkCaptionChoice("1. ${first.title}", checked = true)
+            checkCaptionChoice("2. ${second.title}", checked = true, toggle = true)
+            untilHidden(screen, second.text)
+            instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+            untilDisplayed(screen, second.text)
+
+            screen.onActivity { assertTrue(it.findViewById<View>(R.id.photo_playback).performClick()) }
+            clickDialogButton("选择播放音轨", "1. ${first.title}", "2. ${second.title}")
+            untilDisplayed(screen, "暂停", match = { it.startsWith("暂停 ") })
+        }
     }
 
     @Test

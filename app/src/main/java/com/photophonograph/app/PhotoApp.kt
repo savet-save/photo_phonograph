@@ -27,6 +27,11 @@ class PhotoApp : Application() {
             } catch (error: Exception) {
                 Log.e("PhotoPhonograph", "Unable to restore pending library work", error)
             }
+            try {
+                library.installOnboardingPhoto()
+            } catch (error: Exception) {
+                Log.e("PhotoPhonograph", "Unable to add the onboarding photo", error)
+            }
         }
     }
 }

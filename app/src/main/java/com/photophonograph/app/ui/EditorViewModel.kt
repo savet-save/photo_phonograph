@@ -14,6 +14,7 @@ import com.photophonograph.app.audio.DEFAULT_SEEK_SPEED
 import com.photophonograph.app.audio.MicrophoneRecording
 import com.photophonograph.app.data.library.CaptionBounds
 import com.photophonograph.app.data.library.LibraryPhoto
+import com.photophonograph.app.data.library.OnboardingPhoto
 import com.photophonograph.app.data.library.PhotoStore
 import com.photophonograph.app.data.photo.PhotoContainer
 import java.io.File
@@ -30,6 +31,10 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+internal data class CaptionVisibility(val photos: Boolean, val onboarding: Boolean) {
+    fun forPhoto(photoId: String?) = if (photoId == OnboardingPhoto.ID) onboarding else photos
+}
 
 internal class EditorViewModel(application: Application) : AndroidViewModel(application) {
     data class RecordingState(val photoId: String, val since: Long? = null)
@@ -52,23 +57,32 @@ internal class EditorViewModel(application: Application) : AndroidViewModel(appl
     private val eventChannel = Channel<Event>(Channel.BUFFERED)
     private val importing = MutableStateFlow(ImportState())
     private val recording = MutableStateFlow<RecordingState?>(null)
-    private val captions = MutableStateFlow(preferences.getBoolean("captions_visible", false))
+    private val captions = MutableStateFlow(CaptionVisibility(
+        photos = preferences.getBoolean("captions_visible", false),
+        onboarding = preferences.getBoolean("onboarding_captions_visible", true),
+    ))
     private var recorder: ActiveRecording? = null
     private var staticCopyDecision: CompletableDeferred<Boolean>? = null
 
     val photos = library.photos.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val importState = importing.asStateFlow()
     val recordingState = recording.asStateFlow()
-    val captionsVisible = captions.asStateFlow()
+    val captionVisibility = captions.asStateFlow()
     val events = eventChannel.receiveAsFlow()
     var seekSpeed: Float
         get() = preferences.getFloat("seek_speed", DEFAULT_SEEK_SPEED)
         set(speed) { preferences.edit { putFloat("seek_speed", speed) } }
 
-    fun toggleCaptions() {
-        val visible = !captions.value
-        preferences.edit { putBoolean("captions_visible", visible) }
-        captions.value = visible
+    fun toggleCaptions(photoId: String) {
+        val current = captions.value
+        val visible = !current.forPhoto(photoId)
+        if (photoId == OnboardingPhoto.ID) {
+            preferences.edit { putBoolean("onboarding_captions_visible", visible) }
+            captions.value = current.copy(onboarding = visible)
+        } else {
+            preferences.edit { putBoolean("captions_visible", visible) }
+            captions.value = current.copy(photos = visible)
+        }
     }
 
     fun hiddenCaptionNumbers(photoId: String): Set<Int> =

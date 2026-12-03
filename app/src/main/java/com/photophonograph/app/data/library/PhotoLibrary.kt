@@ -9,10 +9,13 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.workDataOf
 import com.photophonograph.app.PhotoProcessingWorker
+import com.photophonograph.app.audio.Audio
 import com.photophonograph.app.data.photo.PhotoContainer
+import com.photophonograph.app.data.photo.PhotoFormat
 import java.io.Closeable
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.io.RandomAccessFile
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -33,11 +36,54 @@ internal class PhotoLibrary(private val context: Context, private val dao: Libra
 
     private val store = PhotoStore(context)
     private val root = File(context.filesDir, "library")
+    private val onboarding = context.getSharedPreferences("onboarding", Context.MODE_PRIVATE)
     private val lock = Mutex()
     val photos = dao.observePhotos()
 
     fun import(uri: Uri, workspace: File) = store.import(uri, workspace)
     fun staticCopy(pending: PhotoStore.Import.NeedsStaticCopy) = store.staticCopy(pending)
+
+    suspend fun installOnboardingPhoto() {
+        onDisk {
+            if (onboarding.getBoolean("guide_added", false)) return@onDisk null
+            val photo = dao.find(OnboardingPhoto.ID) ?: createOnboardingPhoto()
+            markOnboardingAdded()
+            photo
+        }?.let(::enqueue)
+    }
+
+    private suspend fun createOnboardingPhoto(): LibraryPhoto {
+        val id = OnboardingPhoto.ID
+        val directory = directory(id)
+        check(directory.isDirectory || directory.mkdirs())
+        fun installAsset(asset: String, name: String): File {
+            val file = File(directory, name)
+            if (!file.isFile) context.assets.open(asset).use { copyDurably(it, file) }
+            return file
+        }
+
+        val image = installAsset(OnboardingPhoto.IMAGE_ASSET, "original.png")
+        val tracks = OnboardingPhoto.captions.mapIndexed { index, caption ->
+            val number = index + 1
+            val trackId = "$id-$number"
+            val audio = installAsset(OnboardingPhoto.audioAsset(number), audioName(trackId))
+            AudioTrack(trackId, number, Audio.durationMs(audio), recordedAt = null,
+                status = TranscriptStatus.EDITED, caption = caption, draftAudioName = audio.name)
+        }
+        val now = System.currentTimeMillis()
+        val photo = LibraryPhoto(
+            id = id, name = OnboardingPhoto.NAME, format = PhotoFormat.PNG, imageName = image.name,
+            createdAt = now, updatedAt = now, storedTracks = tracks, pendingWork = newId(),
+        )
+        dao.insert(photo)
+        return photo
+    }
+
+    private fun markOnboardingAdded() {
+        if (!onboarding.edit().putBoolean("guide_added", true).commit()) {
+            throw IOException("无法保存引导照片状态")
+        }
+    }
 
     suspend fun add(draft: PhotoDraft): LibraryPhoto = onDisk {
         val id = newId()
@@ -125,6 +171,7 @@ internal class PhotoLibrary(private val context: Context, private val dao: Libra
 
     suspend fun delete(id: String) {
         onDisk {
+            if (id == OnboardingPhoto.ID && !onboarding.getBoolean("guide_added", false)) markOnboardingAdded()
             dao.delete(id)
             directory(id).deleteRecursively()
         }
@@ -321,10 +368,13 @@ internal class PhotoLibrary(private val context: Context, private val dao: Libra
     private fun newId() = UUID.randomUUID().toString()
 
     // Publish new file names before switching the Room pointer. Old files remain usable until the update succeeds.
-    private fun copyDurably(source: File, destination: File) {
+    private fun copyDurably(source: File, destination: File) =
+        source.inputStream().use { copyDurably(it, destination) }
+
+    private fun copyDurably(source: InputStream, destination: File) {
         val writing = File.createTempFile(".writing-", null, destination.parentFile)
         try {
-            source.copyTo(writing, overwrite = true)
+            writing.outputStream().buffered().use { source.copyTo(it) }
             RandomAccessFile(writing, "rw").use { it.fd.sync() }
             Files.move(writing.toPath(), destination.toPath(), StandardCopyOption.ATOMIC_MOVE)
         } finally {

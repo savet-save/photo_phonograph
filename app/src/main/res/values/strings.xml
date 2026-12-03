@@ -1,4 +1,7 @@
 <resources>
+    <string name="camera_flash_off">闪光灯已关闭</string>
+    <string name="camera_flash_auto">闪光灯自动</string>
+    <string name="camera_flash_on">闪光灯已开启</string>
     <string name="camera_mode">拍照方式</string>
     <string name="camera_mode_in_app">应用内相机</string>
     <string name="camera_mode_system">系统相机</string>

@@ -30,6 +30,7 @@ internal class PhotoPagerAdapter(
     private var captionVisibility: CaptionVisibility,
     private val hiddenCaptionNumbers: (String) -> Set<Int>,
     private val editCaption: (String, String?, CaptionBox) -> Unit,
+    private var captionsRevealed: Boolean = true,
 ) : ListAdapter<LibraryPhoto, PhotoPagerAdapter.Page>(PhotoDiff) {
     private data class CaptionPreview(val photoId: String, val hidden: Set<Int>)
 
@@ -37,6 +38,16 @@ internal class PhotoPagerAdapter(
     private var preview: CaptionPreview? = null
     fun resetZoom(photoId: String) {
         attachedPages.firstOrNull { it.id == photoId }?.view?.photo?.resetZoom()
+    }
+
+    fun transitionPhoto(photoId: String) = attachedPages.firstOrNull {
+        it.entry?.id == photoId && it.view.photo.drawable != null && it.view.photo.isLaidOut
+    }?.view?.photo
+
+    fun revealCaptions(reveal: Boolean) {
+        if (captionsRevealed == reveal) return
+        captionsRevealed = reveal
+        attachedPages.forEach { it.view.revealCaptions(reveal, animate = reveal) }
     }
 
     fun showCaptions(visibility: CaptionVisibility) {
@@ -64,6 +75,7 @@ internal class PhotoPagerAdapter(
         holder.entry = photo
         bindCaption(holder, photo)
         holder.view.photo.contentDescription = photo.name
+        holder.view.photo.transitionName = PhotoViewerFragment.photoTransitionName(photo.id)
         if (holder.id == photo.id) return
         holder.request?.cancel()
         holder.id = photo.id
@@ -113,6 +125,7 @@ internal class PhotoPagerAdapter(
     }
 
     private fun bindCaption(page: Page, photo: LibraryPhoto) {
+        page.view.revealCaptions(captionsRevealed, animate = false)
         val draft = preview?.takeIf { it.photoId == photo.id }
         val hidden = draft?.hidden ?: hiddenCaptionNumbers(photo.id)
         val tracks = photo.tracks
@@ -133,6 +146,7 @@ internal class PhotoPageView(context: Context) : FrameLayout(context) {
     private var boxes = emptyMap<String?, CaptionBox>()
     private val captionGap = context.dp(6)
     private var bitmap: Bitmap? = null
+    private var captionsRevealed = true
 
     init {
         setBackgroundColor(viewerColor)
@@ -151,9 +165,20 @@ internal class PhotoPageView(context: Context) : FrameLayout(context) {
         boxes = visible.mapValues { (trackId, caption) ->
             val box = boxes[trackId] ?: CaptionBox(context).also {
                 it.onEdit = { onEditCaption(trackId, it) }
+                it.alpha = if (captionsRevealed) 1f else 0f
                 addView(it, LayoutParams(0, -2, Gravity.TOP or Gravity.LEFT))
             }
             box.apply { show(caption.text, caption.bounds, enabled) }
+        }
+    }
+
+    fun revealCaptions(reveal: Boolean, animate: Boolean) {
+        if (captionsRevealed == reveal) return
+        captionsRevealed = reveal
+        boxes.values.forEach { box ->
+            box.animate().cancel()
+            if (animate) box.animate().alpha(1f).setDuration(160).start()
+            else box.alpha = if (reveal) 1f else 0f
         }
     }
 

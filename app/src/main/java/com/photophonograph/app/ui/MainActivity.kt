@@ -26,14 +26,15 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.fragment.NavHostFragment
 import androidx.navigation.navOptions
+import androidx.navigation.fragment.FragmentNavigatorExtras
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
 import com.photophonograph.app.R
 import com.photophonograph.app.data.library.LibraryPhoto
 import com.photophonograph.app.data.photo.PhotoFormat
 import com.photophonograph.app.ui.album.LibraryFragment
-import com.photophonograph.app.ui.camera.CameraActivity
 import com.photophonograph.app.ui.common.applySystemInsets
+import com.photophonograph.app.ui.camera.CameraActivity
 import com.photophonograph.app.ui.common.showActions
 import com.photophonograph.app.ui.info.AboutFragment
 import com.photophonograph.app.ui.info.SettingsFragment
@@ -145,12 +146,23 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    internal fun showPhoto(id: String, importOrder: List<String> = emptyList()) {
+    internal var returningPhotoId: String? = null
+
+    internal fun showPhoto(id: String, importOrder: List<String> = emptyList(), thumbnail: View? = null) {
         val arguments = bundleOf(PhotoViewerFragment.PHOTO_ID to id)
+        arguments.putBoolean(PhotoViewerFragment.SHARED_PHOTO, thumbnail != null)
         if (importOrder.size > 1) arguments.putStringArray(PhotoViewerFragment.IMPORT_ORDER, importOrder.toTypedArray())
-        nav.navigate(R.id.photoViewerFragment, arguments, navOptions {
+        val options = navOptions {
             popUpTo(R.id.libraryFragment)
-        })
+            anim {
+                enter = R.animator.album_page_fade_in
+                exit = R.animator.album_page_fade_out
+                popEnter = R.animator.album_page_fade_in
+                popExit = R.animator.album_page_fade_out
+            }
+        }
+        val extras = thumbnail?.let { FragmentNavigatorExtras(it to PhotoViewerFragment.photoTransitionName(id)) }
+        nav.navigate(R.id.photoViewerFragment, arguments, options, extras)
     }
 
     internal fun addPhoto() {

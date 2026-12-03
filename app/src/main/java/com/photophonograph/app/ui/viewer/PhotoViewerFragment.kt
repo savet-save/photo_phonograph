@@ -6,6 +6,8 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Bundle
 import android.os.SystemClock
+import android.transition.Fade
+import android.view.animation.AnimationUtils
 import android.text.InputFilter
 import android.text.InputType
 import android.text.TextUtils
@@ -19,9 +21,11 @@ import android.widget.PopupWindow
 import android.widget.ScrollView
 import androidx.activity.OnBackPressedCallback
 import androidx.core.view.ViewCompat
+import androidx.core.view.doOnPreDraw
 import androidx.core.view.isVisible
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.activityViewModels
+import androidx.core.app.SharedElementCallback
 import androidx.fragment.app.viewModels
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.Lifecycle
@@ -61,6 +65,8 @@ import java.util.Date
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.TimeUnit
 import kotlin.math.roundToLong
 
 internal class ViewerPlaybackState : ViewModel() {
@@ -85,6 +91,20 @@ class PhotoViewerFragment : Fragment() {
     private var closeCaptionOnBack: OnBackPressedCallback? = null
     private var captionSelection: PopupWindow? = null
 
+    private val hasSharedPhoto get() = requireArguments().getBoolean(SHARED_PHOTO)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (hasSharedPhoto) {
+            sharedElementEnterTransition = PhotoTransition().apply {
+                duration = 320
+                interpolator = AnimationUtils.loadInterpolator(requireContext(), android.R.interpolator.fast_out_slow_in)
+            }
+            enterTransition = Fade(Fade.IN).apply { duration = 320 }
+            returnTransition = Fade(Fade.OUT).apply { duration = 200 }
+        }
+    }
+
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, state: Bundle?): View =
         ViewerView(requireContext())
 
@@ -93,7 +113,17 @@ class PhotoViewerFragment : Fragment() {
         val scope = viewLifecycleOwner.lifecycleScope
         val host = requireActivity() as MainActivity
         val adapter = PhotoPagerAdapter(model.library, scope, model.captionVisibility.value,
-            model::hiddenCaptionNumbers, ::beginCaptionEdit)
+            model::hiddenCaptionNumbers, ::beginCaptionEdit, captionsRevealed = savedInstanceState != null)
+        var leaving = false
+        fun revealAfterTransition(duration: Long) {
+            ui.doOnPreDraw {
+                scope.launch {
+                    delay(duration)
+                    while (!leaving && selectedId?.let(adapter::transitionPhoto) == null) delay(16)
+                    if (!leaving) adapter.revealCaptions(true)
+                }
+            }
+        }
         ui.pager.adapter = adapter
         (ui.pager.getChildAt(0) as? RecyclerView)?.itemAnimator = null
         val importOrder = requireArguments().getStringArray(IMPORT_ORDER).orEmpty()
@@ -101,6 +131,27 @@ class PhotoViewerFragment : Fragment() {
         selectedId = savedInstanceState?.getString(PHOTO_ID) ?: requireArguments().getString(PHOTO_ID)
         selected = null
         activeTrackId = savedInstanceState?.getString(ACTIVE_TRACK_ID)
+        if (hasSharedPhoto) {
+            setEnterSharedElementCallback(object : SharedElementCallback() {
+                override fun onMapSharedElements(names: List<String>, sharedElements: MutableMap<String, View>) {
+                    val name = names.firstOrNull() ?: return
+                    val image = selectedId?.let(adapter::transitionPhoto)
+                    if (image == null) sharedElements.remove(name) else sharedElements[name] = image
+                }
+            })
+            if (savedInstanceState == null) {
+                postponeEnterTransition(350, TimeUnit.MILLISECONDS)
+                scope.launch {
+                    withTimeoutOrNull(300) {
+                        while (selectedId?.let(adapter::transitionPhoto) == null) delay(16)
+                    }
+                    startPostponedEnterTransition()
+                    revealAfterTransition(320)
+                }
+            }
+        } else if (savedInstanceState == null) {
+            revealAfterTransition(200)
+        }
         player = PhotoPlayer(model.library, scope, ::render, {
             fastForward = null
             render()
@@ -119,7 +170,15 @@ class PhotoViewerFragment : Fragment() {
             }
         }.also(ui.pager::registerOnPageChangeCallback)
 
-        ui.back.setOnClickListener { findNavController().popBackStack() }
+        fun leaveViewer() {
+            leaving = true
+            adapter.revealCaptions(false)
+            findNavController().popBackStack()
+        }
+        ui.back.setOnClickListener { leaveViewer() }
+        host.onBackPressedDispatcher.addCallback(viewLifecycleOwner, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() = leaveViewer()
+        })
         ui.previous.setOnClickListener { ui.pager.setCurrentItem(ui.pager.currentItem - 1, true) }
         ui.next.setOnClickListener { ui.pager.setCurrentItem(ui.pager.currentItem + 1, true) }
         ui.captions.setOnClickListener { selected?.let { model.toggleCaptions(it.id) } }
@@ -206,6 +265,7 @@ class PhotoViewerFragment : Fragment() {
         }
         selected = photo
         if (photo != null) selectedId = photo.id
+        if (hasSharedPhoto) (activity as? MainActivity)?.returningPhotoId = photo?.id
         if (photo != null) {
             val entry = retainedPlayback.pending
             retainedPlayback.pending = null
@@ -637,6 +697,8 @@ class PhotoViewerFragment : Fragment() {
     companion object {
         internal const val PHOTO_ID = "photoId"
         internal const val IMPORT_ORDER = "importOrder"
+        internal const val SHARED_PHOTO = "sharedPhoto"
+        internal fun photoTransitionName(id: String) = "viewer-photo-$id"
         private const val ACTIVE_TRACK_ID = "activeTrackId"
     }
 }

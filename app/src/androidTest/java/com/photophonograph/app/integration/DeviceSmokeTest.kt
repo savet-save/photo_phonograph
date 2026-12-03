@@ -394,7 +394,10 @@ class DeviceSmokeTest {
                 var orientation = Configuration.ORIENTATION_UNDEFINED
                 screen.onActivity { orientation = it.resources.configuration.orientation }
                 untilSystemBars(screen, orientation, fullscreen = false)
-                screen.onActivity { it.showPhoto(photo.id) }
+                screen.onActivity { activity ->
+                    val title = checkNotNull(activity.window.decorView.findText("fullscreen.png"))
+                    assertTrue(((title.parent as View).parent as View).performClick())
+                }
                 untilSystemBars(screen, orientation, fullscreen = true)
                 screen.recreate()
                 untilSystemBars(screen, orientation, fullscreen = true)

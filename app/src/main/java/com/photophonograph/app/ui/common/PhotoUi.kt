@@ -47,7 +47,7 @@ internal fun View.applySystemInsets(includeSystemBars: Boolean) {
     val insetTypes = WindowInsetsCompat.Type.displayCutout() or
         (if (includeSystemBars) WindowInsetsCompat.Type.systemBars() else 0)
     ViewCompat.setOnApplyWindowInsetsListener(this) { view, insets ->
-        val safe = insets.getInsets(insetTypes)
+        val safe = insets.getInsetsIgnoringVisibility(insetTypes)
         view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
         insets
     }

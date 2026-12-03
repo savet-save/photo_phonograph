@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
+import android.transition.Fade
 import android.util.LruCache
 import android.view.Gravity
 import android.view.LayoutInflater
@@ -21,6 +22,7 @@ import android.widget.LinearLayout
 import android.widget.PopupMenu
 import android.widget.TextView
 import androidx.activity.addCallback
+import androidx.core.app.SharedElementCallback
 import androidx.core.view.GravityCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.isVisible
@@ -44,6 +46,7 @@ import com.photophonograph.app.data.library.PhotoLibrary
 import com.photophonograph.app.ui.EditorViewModel
 import com.photophonograph.app.ui.AlbumSort
 import com.photophonograph.app.ui.MainActivity
+import com.photophonograph.app.ui.viewer.PhotoViewerFragment
 import com.photophonograph.app.ui.common.PhotoDiff
 import com.photophonograph.app.ui.common.accentContainer
 import com.photophonograph.app.ui.common.audioSummary
@@ -58,6 +61,9 @@ import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.TimeUnit
 
 class LibraryFragment : Fragment() {
     private val model: EditorViewModel by activityViewModels()
@@ -69,6 +75,37 @@ class LibraryFragment : Fragment() {
         val album = view as AlbumView
         val host = requireActivity() as MainActivity
         val scope = viewLifecycleOwner.lifecycleScope
+        var returningId = host.returningPhotoId
+        host.returningPhotoId = null
+        reenterTransition = returningId?.let { Fade(Fade.IN).apply { duration = 200 } }
+        fun visibleThumbnail(id: String): ImageView? {
+            val bounds = Rect()
+            for (index in 0 until album.gallery.childCount) {
+                val tile = album.gallery.getChildViewHolder(album.gallery.getChildAt(index)) as AlbumAdapter.Tile
+                if (tile.photoId == id && tile.image.drawable != null && tile.image.getGlobalVisibleRect(bounds)) {
+                    return tile.image
+                }
+            }
+            return null
+        }
+        setExitSharedElementCallback(object : SharedElementCallback() {
+            override fun onMapSharedElements(names: List<String>, sharedElements: MutableMap<String, View>) {
+                val id = returningId ?: return
+                val name = names.firstOrNull() ?: return
+                returningId = null
+                val image = visibleThumbnail(id)
+                if (image == null) sharedElements.remove(name) else sharedElements[name] = image
+            }
+        })
+        returningId?.let { id ->
+            postponeEnterTransition(350, TimeUnit.MILLISECONDS)
+            scope.launch {
+                withTimeoutOrNull(300) {
+                    while (visibleThumbnail(id) == null) delay(16)
+                }
+                startPostponedEnterTransition()
+            }
+        }
         var editing = false
         var deleting = false
         val selected = mutableSetOf<String>()
@@ -94,7 +131,7 @@ class LibraryFragment : Fragment() {
         }
 
         adapter = AlbumAdapter(model.library, scope, selected, click = { id ->
-            if (!editing) host.showPhoto(id)
+            if (!editing) host.showPhoto(id, thumbnail = visibleThumbnail(id))
             else if (!deleting) {
                 if (!selected.add(id)) selected.remove(id)
                 renderSelection()
@@ -395,6 +432,7 @@ private class AlbumAdapter(
         holder.status.text = photo.audioSummary()
         holder.itemView.contentDescription = photo.name + "，" + photo.audioSummary()
         holder.photoId = photo.id
+        holder.image.transitionName = "album-photo-${photo.id}"
         bindSelection(holder)
         holder.itemView.setOnClickListener {
             if (holder.bindingAdapterPosition != RecyclerView.NO_POSITION) click(photo.id)

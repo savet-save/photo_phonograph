@@ -3,16 +3,22 @@ package com.photophonograph.app.ui.album
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Rect
+import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
 import android.util.LruCache
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.Menu
+import android.view.MotionEvent
+import android.view.ViewConfiguration
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.Button
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.PopupMenu
 import android.widget.TextView
 import androidx.activity.addCallback
 import androidx.core.view.GravityCompat
@@ -29,11 +35,13 @@ import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.navigation.NavigationView
 import com.photophonograph.app.R
 import com.photophonograph.app.data.library.LibraryPhoto
 import com.photophonograph.app.data.library.PhotoLibrary
 import com.photophonograph.app.ui.EditorViewModel
+import com.photophonograph.app.ui.AlbumSort
 import com.photophonograph.app.ui.MainActivity
 import com.photophonograph.app.ui.common.PhotoDiff
 import com.photophonograph.app.ui.common.accentContainer
@@ -60,8 +68,95 @@ class LibraryFragment : Fragment() {
         val album = view as AlbumView
         val host = requireActivity() as MainActivity
         val scope = viewLifecycleOwner.lifecycleScope
-        val adapter = AlbumAdapter(model.library, scope) { id -> host.showPhoto(id) }
+        var editing = false
+        var deleting = false
+        val selected = mutableSetOf<String>()
+        lateinit var adapter: AlbumAdapter
+        val editBack = host.onBackPressedDispatcher.addCallback(viewLifecycleOwner, enabled = false) {
+            album.cancel.performClick()
+        }
+
+        fun renderSelection() {
+            editBack.isEnabled = editing
+            album.add.isVisible = !editing
+            album.sort.isEnabled = !editing
+            album.openMenu.isEnabled = !editing
+            album.setDrawerLockMode(if (editing) DrawerLayout.LOCK_MODE_LOCKED_CLOSED else DrawerLayout.LOCK_MODE_UNLOCKED)
+            album.actions.isVisible = editing
+            album.cancel.isEnabled = !deleting
+            album.delete.isEnabled = selected.isNotEmpty() && !deleting
+            album.delete.text = "删除（${selected.size}）"
+            adapter.editing = editing
+            for (index in 0 until album.gallery.childCount) {
+                adapter.bindSelection(album.gallery.getChildViewHolder(album.gallery.getChildAt(index)) as AlbumAdapter.Tile)
+            }
+        }
+
+        adapter = AlbumAdapter(model.library, scope, selected, click = { id ->
+            if (!editing) host.showPhoto(id)
+            else if (!deleting) {
+                if (!selected.add(id)) selected.remove(id)
+                renderSelection()
+            }
+        }, longPress = { id ->
+            if (editing) false else {
+                editing = true
+                selected.add(id)
+                renderSelection()
+                true
+            }
+        })
         album.gallery.adapter = adapter
+        album.gallery.addOnItemTouchListener(AlbumSelectionDrag(album.gallery, start = { id ->
+            if (editing && !deleting) id !in selected else null
+        }, select = { id, checked ->
+            if (editing && !deleting) {
+                val changed = if (checked) selected.add(id) else selected.remove(id)
+                if (changed) renderSelection()
+            }
+        }))
+        album.sort.setOnClickListener { anchor ->
+            PopupMenu(requireContext(), anchor, Gravity.END).apply {
+                AlbumSort.entries.forEach { sort ->
+                    menu.add(0, sort.ordinal, sort.ordinal, sort.label).isChecked = sort == model.albumSort.value
+                }
+                menu.setGroupCheckable(0, true, true)
+                setOnMenuItemClickListener { item ->
+                    model.setAlbumSort(AlbumSort.entries[item.itemId])
+                    true
+                }
+                show()
+            }
+        }
+        album.cancel.setOnClickListener {
+            if (!deleting) {
+                selected.clear()
+                editing = false
+                renderSelection()
+            }
+        }
+        album.delete.setOnClickListener {
+            val ids = selected.toSet()
+            if (ids.isEmpty() || deleting) return@setOnClickListener
+            MaterialAlertDialogBuilder(requireContext())
+                .setTitle("从相册移除 ${ids.size} 张照片？")
+                .setMessage("应用内保存的照片、录音和字幕会一并移除。手机里的原始照片不会受影响。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("删除") { _, _ ->
+                    deleting = true
+                    renderSelection()
+                    model.removePhotos(ids) { success ->
+                        if (this.view !== album) return@removePhotos
+                        deleting = false
+                        if (success) {
+                            selected.clear()
+                            editing = false
+                        }
+                        renderSelection()
+                    }
+                }
+                .show()
+        }
         album.add.setOnClickListener { host.addPhoto() }
         album.openMenu.setOnClickListener { album.openDrawer(GravityCompat.START) }
         album.navigation.setNavigationItemSelectedListener { item ->
@@ -82,9 +177,16 @@ class LibraryFragment : Fragment() {
         })
         scope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                model.photos.collect { photos ->
-                    album.empty.isVisible = photos.isEmpty()
-                    adapter.submitList(photos)
+                launch {
+                    model.albumSort.collect { album.sort.text = "${it.label} ▾" }
+                }
+                launch {
+                    model.photos.collect { photos ->
+                        selected.retainAll(photos.map { it.id }.toSet())
+                        album.empty.isVisible = photos.isEmpty()
+                        adapter.submitList(photos)
+                        if (editing) renderSelection()
+                    }
                 }
             }
         }
@@ -118,6 +220,16 @@ private class AlbumView(context: Context) : DrawerLayout(context) {
         text = "添加照片"
         setIconResource(R.drawable.ic_add)
     }
+    val sort = Button(context, null, android.R.attr.borderlessButtonStyle)
+    val cancel = Button(context, null, android.R.attr.borderlessButtonStyle).apply { text = "取消" }
+    val delete = Button(context, null, android.R.attr.borderlessButtonStyle)
+    val actions = LinearLayout(context).apply {
+        gravity = Gravity.END or Gravity.CENTER_VERTICAL
+        setPadding(context.dp(12), 0, context.dp(12), 0)
+        addView(cancel)
+        addView(delete)
+        isVisible = false
+    }
 
     init {
         id = R.id.album_drawer
@@ -132,7 +244,8 @@ private class AlbumView(context: Context) : DrawerLayout(context) {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(context.dp(8), context.dp(8), context.dp(16), context.dp(8))
             addView(openMenu, LinearLayout.LayoutParams(context.dp(48), context.dp(48)))
-            addView(title, LinearLayout.LayoutParams(-1, -2).apply { marginStart = context.dp(8) })
+            addView(title, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = context.dp(8) })
+            addView(sort, LinearLayout.LayoutParams(-2, -2))
         }
         album.addView(toolbar, LinearLayout.LayoutParams(-1, -2))
         val content = FrameLayout(context)
@@ -143,17 +256,120 @@ private class AlbumView(context: Context) : DrawerLayout(context) {
             bottomMargin = context.dp(20)
         })
         album.addView(content, LinearLayout.LayoutParams(-1, 0, 1f))
+        album.addView(actions, LinearLayout.LayoutParams(-1, -2))
         addView(album, LayoutParams(-1, -1))
         val drawerWidth = minOf(280, resources.configuration.screenWidthDp - 56).coerceAtLeast(176)
         addView(navigation, LayoutParams(context.dp(drawerWidth), -1, GravityCompat.START))
     }
 }
 
+private class AlbumSelectionDrag(
+    private val gallery: RecyclerView,
+    private val start: (String) -> Boolean?,
+    private val select: (String, Boolean) -> Unit,
+) : RecyclerView.SimpleOnItemTouchListener() {
+    private val slop = ViewConfiguration.get(gallery.context).scaledTouchSlop
+    private val sampleSpacing = gallery.context.dp(16).coerceAtLeast(1)
+    private val bounds = Rect()
+    private val visited = mutableSetOf<String>()
+    private var firstId = ""
+    private var checked: Boolean? = null
+    private var lastX = 0f
+    private var lastY = 0f
+
+    override fun onInterceptTouchEvent(rv: RecyclerView, event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                reset()
+                val tile = tileAt(event.x, event.y) ?: return false
+                if (!tile.marker.isVisible) return false
+                bounds.set(0, 0, tile.marker.width, tile.marker.height)
+                gallery.offsetDescendantRectToMyCoords(tile.marker, bounds)
+                if (!bounds.contains(event.x.toInt(), event.y.toInt())) return false
+                checked = start(tile.photoId)
+                firstId = tile.photoId
+                lastX = event.x
+                lastY = event.y
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val target = checked ?: return false
+                val distance = maxOf(kotlin.math.abs(event.x - lastX), kotlin.math.abs(event.y - lastY))
+                if (distance > slop) {
+                    gallery.parent.requestDisallowInterceptTouchEvent(true)
+                    visit(firstId, target)
+                    follow(event, target)
+                    return true
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> reset()
+        }
+        return false
+    }
+
+    override fun onTouchEvent(rv: RecyclerView, event: MotionEvent) {
+        val target = checked ?: return
+        when (event.actionMasked) {
+            MotionEvent.ACTION_MOVE -> follow(event, target)
+            MotionEvent.ACTION_UP -> {
+                follow(event, target)
+                reset()
+            }
+            MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> reset()
+        }
+    }
+
+    private fun follow(event: MotionEvent, target: Boolean) {
+        for (index in 0 until event.historySize) {
+            followTo(event.getHistoricalX(index), event.getHistoricalY(index), target)
+        }
+        followTo(event.x, event.y, target)
+    }
+
+    private fun followTo(x: Float, y: Float, target: Boolean) {
+        val dx = x - lastX
+        val dy = y - lastY
+        val steps = kotlin.math.ceil(maxOf(kotlin.math.abs(dx), kotlin.math.abs(dy)) / sampleSpacing)
+            .toInt().coerceAtLeast(1)
+        for (step in 1..steps) {
+            val fraction = step.toFloat() / steps
+            tileAt(lastX + dx * fraction, lastY + dy * fraction)?.let { visit(it.photoId, target) }
+        }
+        lastX = x
+        lastY = y
+    }
+
+    private fun tileAt(x: Float, y: Float): AlbumAdapter.Tile? {
+        val child = gallery.findChildViewUnder(x, y) ?: return null
+        val tile = gallery.getChildViewHolder(child) as AlbumAdapter.Tile
+        return tile.takeIf { it.bindingAdapterPosition != RecyclerView.NO_POSITION }
+    }
+
+    private fun visit(id: String, target: Boolean) {
+        if (visited.add(id)) select(id, target)
+    }
+
+    private fun reset() {
+        checked = null
+        visited.clear()
+    }
+}
+
 private class AlbumAdapter(
     private val library: PhotoLibrary,
     private val scope: CoroutineScope,
-    private val open: (String) -> Unit,
+    private val selected: Set<String>,
+    private val click: (String) -> Unit,
+    private val longPress: (String) -> Boolean,
 ) : ListAdapter<LibraryPhoto, AlbumAdapter.Tile>(PhotoDiff) {
+    var editing = false
+
+    fun bindSelection(tile: Tile) {
+        val checked = tile.photoId in selected
+        tile.marker.isVisible = editing
+        tile.circle.setColor(if (checked) Color.WHITE else Color.TRANSPARENT)
+        tile.itemView.isSelected = editing && checked
+        ViewCompat.setStateDescription(tile.itemView, if (!editing) null else if (checked) "已选中" else "未选中")
+    }
     private val thumbnails = object : LruCache<String, Bitmap>(8 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap) = value.byteCount
     }
@@ -168,7 +384,14 @@ private class AlbumAdapter(
         holder.title.text = photo.name
         holder.status.text = photo.audioSummary()
         holder.itemView.contentDescription = photo.name + "，" + photo.audioSummary()
-        holder.itemView.setOnClickListener { open(photo.id) }
+        holder.photoId = photo.id
+        bindSelection(holder)
+        holder.itemView.setOnClickListener {
+            if (holder.bindingAdapterPosition != RecyclerView.NO_POSITION) click(photo.id)
+        }
+        holder.itemView.setOnLongClickListener {
+            holder.bindingAdapterPosition != RecyclerView.NO_POSITION && longPress(photo.id)
+        }
         val cached = thumbnails.get(photo.id)
         holder.image.setImageBitmap(cached)
         if (cached == null) holder.request = scope.launch {
@@ -211,11 +434,31 @@ private class AlbumAdapter(
         val status = context.label("", 12f, mutedColor).apply {
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
+        val circle = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setStroke(context.dp(2), Color.WHITE)
+        }
+        val marker = FrameLayout(context).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(0x99000000.toInt())
+            }
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            isVisible = false
+            addView(View(context).apply { background = circle },
+                FrameLayout.LayoutParams(context.dp(20), context.dp(20), Gravity.CENTER))
+        }
+        var photoId: String = ""
         var request: Job? = null
 
         init {
             val card = itemView as LinearLayout
-            card.addView(image, LinearLayout.LayoutParams(-1, context.dp(134)))
+            val preview = FrameLayout(context).apply {
+                addView(image, FrameLayout.LayoutParams(-1, -1))
+                addView(marker, FrameLayout.LayoutParams(context.dp(36), context.dp(36), Gravity.TOP or Gravity.END)
+                    .apply { setMargins(context.dp(6), context.dp(6), context.dp(6), 0) })
+            }
+            card.addView(preview, LinearLayout.LayoutParams(-1, context.dp(134)))
             val labels = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(context.dp(10), context.dp(8), context.dp(10), context.dp(9))

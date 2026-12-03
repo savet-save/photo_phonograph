@@ -27,10 +27,18 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+internal enum class AlbumSort(val label: String, val comparator: Comparator<LibraryPhoto>) {
+    NEWEST("最近添加", compareByDescending<LibraryPhoto> { it.createdAt }.thenBy { it.id }),
+    OLDEST("最早添加", compareBy<LibraryPhoto> { it.createdAt }.thenBy { it.id }),
+    MODIFIED("最近修改", compareByDescending<LibraryPhoto> { it.updatedAt }
+        .thenByDescending { it.createdAt }.thenBy { it.id }),
+}
 
 internal data class CaptionVisibility(val photos: Boolean, val onboarding: Boolean) {
     fun forPhoto(photoId: String?) = if (photoId == OnboardingPhoto.ID) onboarding else photos
@@ -64,7 +72,19 @@ internal class EditorViewModel(application: Application) : AndroidViewModel(appl
     private var recorder: ActiveRecording? = null
     private var staticCopyDecision: CompletableDeferred<Boolean>? = null
 
-    val photos = library.photos.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    private val albumPreferences = app.getSharedPreferences("album", 0)
+    private val _albumSort = MutableStateFlow(
+        AlbumSort.entries.find { it.name == albumPreferences.getString("sort", null) } ?: AlbumSort.NEWEST,
+    )
+    val albumSort = _albumSort.asStateFlow()
+    val photos = combine(library.photos, albumSort) { photos, sort ->
+        photos.sortedWith(sort.comparator)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    fun setAlbumSort(sort: AlbumSort) {
+        albumPreferences.edit { putString("sort", sort.name) }
+        _albumSort.value = sort
+    }
     val importState = importing.asStateFlow()
     val recordingState = recording.asStateFlow()
     val captionVisibility = captions.asStateFlow()
@@ -225,10 +245,23 @@ internal class EditorViewModel(application: Application) : AndroidViewModel(appl
         library.retryTranscription(id, trackId)
     }
 
-    fun remove(id: String, done: () -> Unit) = action("无法移除照片") {
-        library.delete(id)
-        preferences.edit { remove(captionSelectionKey(id)) }
-        done()
+    fun remove(id: String, done: () -> Unit) = removePhotos(setOf(id)) { success ->
+        if (success) done()
+    }
+
+    fun removePhotos(ids: Set<String>, done: (Boolean) -> Unit) {
+        viewModelScope.launch {
+            var success = false
+            try {
+                library.delete(ids)
+                preferences.edit { ids.forEach { remove(captionSelectionKey(it)) } }
+                success = true
+            } catch (error: Exception) {
+                report("无法移除照片", error)
+            } finally {
+                done(success)
+            }
+        }
     }
 
     fun export(id: String, uri: Uri? = null, gallery: Boolean = false) = action("无法导出照片") {

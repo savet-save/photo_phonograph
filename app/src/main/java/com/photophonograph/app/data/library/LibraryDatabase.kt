@@ -11,6 +11,7 @@ import androidx.room.Query
 import androidx.room.RoomDatabase
 import androidx.room.TypeConverters
 import androidx.room.Update
+import androidx.room.Transaction
 import com.photophonograph.app.data.photo.PhotoFormat
 import kotlinx.coroutines.flow.Flow
 
@@ -69,8 +70,13 @@ internal interface LibraryDao {
     @Update
     suspend fun update(photo: LibraryPhoto)
 
-    @Query("DELETE FROM photos WHERE id = :id")
-    suspend fun delete(id: String)
+    @Transaction
+    suspend fun deletePhotos(ids: Set<String>) {
+        ids.chunked(900).forEach { deleteChunk(it) }
+    }
+
+    @Query("DELETE FROM photos WHERE id IN (:ids)")
+    suspend fun deleteChunk(ids: List<String>)
 }
 
 @Database(entities = [LibraryPhoto::class], version = 3, exportSchema = true,

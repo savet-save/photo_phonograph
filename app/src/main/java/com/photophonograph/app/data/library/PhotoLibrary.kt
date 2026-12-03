@@ -169,11 +169,14 @@ internal class PhotoLibrary(private val context: Context, private val dao: Libra
         }.let(::enqueue)
     }
 
-    suspend fun delete(id: String) {
+    suspend fun delete(id: String) = delete(setOf(id))
+
+    suspend fun delete(ids: Set<String>) {
         onDisk {
-            if (id == OnboardingPhoto.ID && !onboarding.getBoolean("guide_added", false)) markOnboardingAdded()
-            dao.delete(id)
-            directory(id).deleteRecursively()
+            if (OnboardingPhoto.ID in ids && !onboarding.getBoolean("guide_added", false)) markOnboardingAdded()
+            dao.deletePhotos(ids)
+            // Startup reconciliation retries cleanup of orphaned directories.
+            ids.forEach { directory(it).deleteRecursively() }
         }
     }
 

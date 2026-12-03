@@ -1036,6 +1036,70 @@ class DeviceSmokeTest {
         }
     }
 
+    @Test
+    fun albumCircleSwipeSelectsAndClearsWhilePhotoSwipeScrolls(): Unit = runBlocking {
+        val app = instrumentation.targetContext.applicationContext as PhotoApp
+        val source = temp.newFile("gesture.png")
+        val bitmap = Bitmap.createBitmap(48, 32, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLUE) }
+        source.outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+        bitmap.recycle()
+        val ids = mutableSetOf<String>()
+        try {
+            repeat(30) {
+                val draft = (PhotoStore(app).import(Uri.fromFile(source), temp.newFolder()) as PhotoStore.Import.Ready).draft
+                ids += app.library.add(draft).id
+            }
+            ActivityScenario.launch<MainActivity>(Intent(app, MainActivity::class.java)).use { screen ->
+                untilDisplayed(screen, "我的相册")
+                val touch = instrumentation.uiAutomation
+                fun swipe(from: Pair<Int, Int>, to: Pair<Int, Int>, duration: Int) {
+                    touch.executeShellCommand("input swipe ${from.first} ${from.second} ${to.first} ${to.second} $duration")
+                        .use { descriptor -> android.os.ParcelFileDescriptor.AutoCloseInputStream(descriptor).readBytes() }
+                    instrumentation.waitForIdleSync()
+                }
+                lateinit var body: Pair<Int, Int>
+                lateinit var firstCircle: Pair<Int, Int>
+                lateinit var nextCircle: Pair<Int, Int>
+                lateinit var scrollSource: Pair<Int, Int>
+                lateinit var scrollTarget: Pair<Int, Int>
+                var initialOffset = 0
+                screen.onActivity { activity ->
+                    val grid = activity.findViewById<androidx.recyclerview.widget.RecyclerView>(R.id.album_grid)
+                    val columns = (grid.layoutManager as androidx.recyclerview.widget.GridLayoutManager).spanCount
+                    fun point(position: Int, right: Boolean = false): Pair<Int, Int> {
+                        val tile = checkNotNull(grid.layoutManager?.findViewByPosition(position))
+                        val location = IntArray(2)
+                        tile.getLocationOnScreen(location)
+                        val density = tile.resources.displayMetrics.density
+                        return location[0] + (if (right) tile.width - (24 * density).toInt() else tile.width / 2) to
+                            location[1] + (24 * density).toInt()
+                    }
+                    body = point(1)
+                    firstCircle = point(0, right = true)
+                    nextCircle = point(columns, right = true)
+                    scrollSource = point(columns)
+                    scrollTarget = point(0)
+                    initialOffset = grid.computeVerticalScrollOffset()
+                }
+                swipe(body, body, 800)
+                untilDisplayed(screen, "删除（1）")
+                swipe(firstCircle, nextCircle, 650)
+                untilDisplayed(screen, "删除（3）")
+                swipe(firstCircle, nextCircle, 650)
+                untilDisplayed(screen, "删除（1）")
+                swipe(scrollSource, scrollTarget, 500)
+                screen.onActivity { activity ->
+                    val grid = activity.findViewById<androidx.recyclerview.widget.RecyclerView>(R.id.album_grid)
+                    assertTrue("从照片正文滑动应滚动相册", grid.computeVerticalScrollOffset() > initialOffset)
+                }
+                untilDisplayed(screen, "删除（1）")
+                screen.onActivity { assertTrue(it.window.decorView.findText("取消")?.performClick() == true) }
+            }
+        } finally {
+            app.library.delete(ids)
+        }
+    }
+
     private fun openAlbumMenuItem(screen: ActivityScenario<MainActivity>, title: String, itemId: Int) {
         untilDisplayed(screen, "我的相册")
         screen.onActivity { activity -> activity.findViewById<View>(R.id.album_menu).performClick() }

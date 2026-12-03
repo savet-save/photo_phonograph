@@ -24,6 +24,10 @@ internal class PhotoPlayer(
     private var ready = false
     private var startPosition: Long? = null
     private var speed = 1f
+    var atEnd = false
+        private set
+    var hasStarted = false
+        private set
     val loading get() = !ready && (preparation?.isActive == true || player != null)
     val playing get() = ready && player?.isPlaying == true
     val position: Long get() = if (ready) player?.currentPosition?.toLong() ?: 0 else startPosition ?: 0
@@ -34,7 +38,8 @@ internal class PhotoPlayer(
         if (ready && loaded != null) {
             if (loaded.isPlaying) loaded.pause()
             else {
-                if (position >= loaded.duration) loaded.seekTo(0L, MediaPlayer.SEEK_CLOSEST)
+                if (atEnd || position >= loaded.duration) loaded.seekTo(0L, MediaPlayer.SEEK_CLOSEST)
+                atEnd = false
                 startNormally(loaded)
             }
             refresh()
@@ -47,8 +52,9 @@ internal class PhotoPlayer(
         val audio = player
         pause()
         if (ready && audio != null) {
-            audio.seekTo(positionMs, MediaPlayer.SEEK_CLOSEST)
-            if (play) startNormally(audio)
+            atEnd = positionMs >= audio.duration
+            audio.seekTo(positionMs.coerceAtMost(audio.duration.toLong()), MediaPlayer.SEEK_CLOSEST)
+            if (play && !atEnd) startNormally(audio)
             refresh()
         } else {
             startPosition = positionMs
@@ -78,6 +84,7 @@ internal class PhotoPlayer(
     private fun startNormally(audio: MediaPlayer) {
         if (speed != 1f) setSpeed(audio, 1f)
         audio.start()
+        hasStarted = true
     }
 
     private fun prepare(photoId: String, audioId: String, play: Boolean) {
@@ -94,15 +101,18 @@ internal class PhotoPlayer(
                 audio.setOnPreparedListener {
                     if (it === player) {
                         ready = true
-                        startPosition?.let { position -> it.seekTo(position, MediaPlayer.SEEK_CLOSEST) }
+                        startPosition?.let { position ->
+                            atEnd = position >= it.duration
+                            it.seekTo(position.coerceAtMost(it.duration.toLong()), MediaPlayer.SEEK_CLOSEST)
+                        }
                         startPosition = null
-                        if (autoPlay) startNormally(it)
+                        if (autoPlay && !atEnd) startNormally(it)
                         refresh()
                     }
                 }
                 audio.setOnCompletionListener {
                     if (it === player) {
-                        it.seekTo(0L, MediaPlayer.SEEK_CLOSEST)
+                        atEnd = true
                         refresh()
                     }
                 }
@@ -134,6 +144,8 @@ internal class PhotoPlayer(
         ready = false
         startPosition = null
         speed = 1f
+        atEnd = false
+        hasStarted = false
         snapshot?.close()
         snapshot = null
     }

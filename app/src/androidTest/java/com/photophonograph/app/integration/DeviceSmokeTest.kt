@@ -97,6 +97,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -240,7 +241,7 @@ class DeviceSmokeTest {
             ActivityScenario.launch<MainActivity>(intent).use { screen ->
                 setCaptions(screen, true)
                 untilDisplayed(screen, text)
-                val playLabel = "播放 " + audioTime(duration)
+                val playLabel = audioTime(duration)
                 val buttonBounds = Rect()
                 screen.onActivity { activity ->
                     val play = activity.findViewById<MaterialButton>(R.id.photo_playback)
@@ -250,7 +251,7 @@ class DeviceSmokeTest {
                     val pagerBounds = Rect().also { assertTrue(pager.getGlobalVisibleRect(it)) }
                     assertTrue(play.isEnabled)
                     assertEquals(playLabel, play.text.toString())
-                    assertNull((play.parent as FloatingPlayback).progress)
+                    assertFalse((play.parent as FloatingPlayback).timeline.isShown)
                     assertTrue(play.getGlobalVisibleRect(buttonBounds))
                     assertEquals(viewerBounds.exactCenterX(), buttonBounds.exactCenterX(), 2f)
                     assertTrue("Playback should float inside the photo area", pagerBounds.contains(buttonBounds))
@@ -262,41 +263,52 @@ class DeviceSmokeTest {
                 val down = SystemClock.uptimeMillis()
                 sendTouch(down, MotionEvent.ACTION_DOWN, y, x)
                 sendTouch(down, MotionEvent.ACTION_MOVE, y, x + buttonBounds.width())
-                untilDisplayed(screen, "定位预览", match = { it.startsWith("定位 ") })
-                screen.onActivity { activity ->
-                    val play = activity.findViewById<MaterialButton>(R.id.photo_playback)
-                    assertNull((play.parent as FloatingPlayback).progress)
-                }
                 sendTouch(down, MotionEvent.ACTION_UP, y, x + buttonBounds.width())
                 untilDisplayed(screen, playLabel)
-                screen.onActivity { activity ->
-                    assertTrue(activity.findViewById<MaterialButton>(R.id.photo_playback).performClick())
-                }
-                untilDisplayed(screen, "暂停", match = { it.startsWith("暂停 ") })
-                screen.onActivity { activity ->
-                    val play = activity.findViewById<MaterialButton>(R.id.photo_playback)
-                    assertTrue("Playback ring should show the seek target", ((play.parent as FloatingPlayback).progress ?: 0f) > 0f)
-                    assertTrue(play.performClick())
-                    assertNull((play.parent as FloatingPlayback).progress)
-                }
-                val verticalOffset = buttonBounds.height() / 2f
+
                 val forward = SystemClock.uptimeMillis()
                 sendTouch(forward, MotionEvent.ACTION_DOWN, y, x)
-                sendTouch(forward, MotionEvent.ACTION_MOVE, y - verticalOffset, x)
-                untilDisplayed(screen, "快进定位", match = { it.startsWith("定位 ") && it != "定位 00:00" })
-                sendTouch(forward, MotionEvent.ACTION_UP, y - verticalOffset, x)
-                untilDisplayed(screen, playLabel)
-                val rewind = SystemClock.uptimeMillis()
-                sendTouch(rewind, MotionEvent.ACTION_DOWN, y, x)
-                sendTouch(rewind, MotionEvent.ACTION_MOVE, y + verticalOffset, x)
-                untilDisplayed(screen, "定位 00:00")
-                sendTouch(rewind, MotionEvent.ACTION_UP, y + verticalOffset, x)
+                SystemClock.sleep(1_150)
+                sendTouch(forward, MotionEvent.ACTION_UP, y, x)
+                SystemClock.sleep(350)
+                screen.onActivity { activity ->
+                    val play = activity.findViewById<MaterialButton>(R.id.photo_playback)
+                    assertFalse((play.parent as FloatingPlayback).timeline.isShown)
+                    assertNotEquals(Color.WHITE, play.currentTextColor)
+                    assertTrue(play.performClick())
+                }
+                untilPlaybackStarts(screen)
+                SystemClock.sleep(300)
+                screen.onActivity { activity ->
+                    val play = activity.findViewById<MaterialButton>(R.id.photo_playback)
+                    val timeline = (play.parent as FloatingPlayback).timeline
+                    assertTrue(timeline.isShown)
+                    assertTrue((play.parent as View).width > buttonBounds.width())
+                }
+                val trackBounds = Rect()
+                screen.onActivity { activity ->
+                    val play = activity.findViewById<MaterialButton>(R.id.photo_playback)
+                    assertTrue((play.parent as FloatingPlayback).timeline.getGlobalVisibleRect(trackBounds))
+                }
+                val tap = SystemClock.uptimeMillis()
+                sendTouch(tap, MotionEvent.ACTION_DOWN, trackBounds.exactCenterY(), trackBounds.exactCenterX())
+                sendTouch(tap, MotionEvent.ACTION_UP, trackBounds.exactCenterY(), trackBounds.exactCenterX())
+                untilPlaybackStarts(screen)
+                screen.onActivity { activity ->
+                    val play = activity.findViewById<MaterialButton>(R.id.photo_playback)
+                    assertTrue((play.parent as FloatingPlayback).timeline.progress >= 400)
+                    assertTrue(play.performClick())
+                    val control = play.parent as FloatingPlayback
+                    assertTrue(control.timeline.isShown)
+                    assertTrue(control.pausedTime.isShown)
+                    assertNotEquals(Color.WHITE, control.pausedTime.currentTextColor)
+                    assertEquals(control.bottom, activity.findViewById<View>(R.id.record_photo).bottom)
+                }
                 screen.onActivity { activity ->
                     assertTrue(activity.findViewById<View>(R.id.record_photo).performClick())
                 }
                 clickDialogButton("再次录音", "新建音轨", "覆盖音轨", click = false)
                 clickDialogButton("再次录音", "新建音轨", "取消")
-                untilDisplayed(screen, playLabel)
                 screen.onActivity { activity ->
                     assertTrue(activity.findViewById<View>(R.id.photo_more).performClick())
                 }
@@ -460,7 +472,7 @@ class DeviceSmokeTest {
 
             screen.onActivity { assertTrue(it.findViewById<View>(R.id.photo_playback).performClick()) }
             clickDialogButton("选择播放音轨", "1. ${first.title}", "2. ${second.title}")
-            untilDisplayed(screen, "暂停", match = { it.startsWith("暂停 ") })
+            untilPlaybackStarts(screen)
         }
     }
 
@@ -738,7 +750,7 @@ class DeviceSmokeTest {
                 screen.onActivity { activity ->
                     assertNull(activity.window.decorView.findText { "自定义标题" in it })
                 }
-                untilDisplayed(screen, "暂停", match = { it.startsWith("暂停 ") })
+                untilPlaybackStarts(screen)
 
                 val edit = enterCaptionEdit(screen, captions[1])
                 assertEquals(areas[1], edit)
@@ -1008,16 +1020,16 @@ class DeviceSmokeTest {
                     assertTrue(speed.text.toString().endsWith("2x"))
                     assertTrue(speed.performClick())
                 }
-                clickDialogButton("快进／快退速度", "1.5x", "3x")
+                clickDialogButton("快进速度", "1.5x", "3x")
                 screen.recreate()
-                untilDisplayed(screen, "快进／快退速度 · 3x")
+                untilDisplayed(screen, "快进速度 · 3x")
                 untilDisplayed(screen, "可清理缓存（大写单位）", match = {
                     it.startsWith("可清理缓存 · ") && it.substringAfter(" · ").none(Char::isLowerCase)
                 })
                 screen.onActivity { activity ->
                     assertTrue(activity.findViewById<View>(R.id.playback_seek_speed).performClick())
                 }
-                clickDialogButton("快进／快退速度", "4x", "2x")
+                clickDialogButton("快进速度", "4x", "2x")
                 screen.onActivity { activity ->
                     assertTrue(activity.findViewById<View>(R.id.clear_cache).performClick())
                 }
@@ -1306,6 +1318,19 @@ class DeviceSmokeTest {
             SystemClock.sleep(50)
         } while (SystemClock.elapsedRealtime() < deadline)
         throw AssertionError("Caption was still visible")
+    }
+
+    private fun untilPlaybackStarts(screen: ActivityScenario<MainActivity>) {
+        val deadline = SystemClock.elapsedRealtime() + 5_000
+        do {
+            var playing = false
+            screen.onActivity { activity ->
+                playing = activity.findViewById<View>(R.id.photo_playback)?.contentDescription == "暂停"
+            }
+            if (playing) return
+            SystemClock.sleep(50)
+        } while (SystemClock.elapsedRealtime() < deadline)
+        throw AssertionError("Audio did not start")
     }
 
     private fun untilDisplayed(screen: ActivityScenario<MainActivity>, text: String, match: (String) -> Boolean = { it == text }) {

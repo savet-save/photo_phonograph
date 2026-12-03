@@ -59,6 +59,7 @@ import java.util.Date
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.roundToLong
 
 class PhotoViewerFragment : Fragment() {
     private data class CaptionEdit(val box: CaptionBox, val photoId: String, val trackId: String?)
@@ -67,7 +68,7 @@ class PhotoViewerFragment : Fragment() {
     private var selectedId: String? = null
     private var selected: LibraryPhoto? = null
     private var player: PhotoPlayer? = null
-    private var playbackDrag: PlaybackDrag? = null
+    private var fastForward: FastForward? = null
     private var pageCallback: ViewPager2.OnPageChangeCallback? = null
     private var activeTrackId: String? = null
     private var captionEdit: CaptionEdit? = null
@@ -91,7 +92,7 @@ class PhotoViewerFragment : Fragment() {
         selected = null
         activeTrackId = savedInstanceState?.getString(ACTIVE_TRACK_ID)
         player = PhotoPlayer(model.library, scope, ::render, {
-            playbackDrag = null
+            fastForward = null
             render()
             model.message("录音无法播放")
         })
@@ -129,17 +130,20 @@ class PhotoViewerFragment : Fragment() {
         }
         ui.play.button.setOnClickListener {
             val photo = selected ?: return@setOnClickListener
-            if (player?.playing == true) currentTrack(photo)?.let { playTrack(photo, it) }
+            val track = photo.tracks.firstOrNull { it.id == activeTrackId }
+            if (track != null) playTrack(photo, track)
             else chooseTrack("选择播放音轨", photo.tracks) { playTrack(photo, it) }
         }
-        ui.play.setDragListener(
-            onStart = { startPlaybackDrag(it, ui.width / 2f) },
-            onMove = { distance ->
-                playbackDrag?.distance = distance
-                updateTime(ui)
-            },
-            onEnd = { finishPlaybackDrag(it) },
-        )
+        ui.play.setFastForwardListener(::startFastForward) { finishFastForward(commit = it) }
+        ui.play.setSeekListener { fraction ->
+            val photo = selected ?: return@setSeekListener
+            val track = currentTrack(photo) ?: return@setSeekListener
+            val audio = player ?: return@setSeekListener
+            if (audio.hasStarted && !audio.atEnd && !audio.loading && fastForward == null) {
+                val target = (track.durationMs * fraction.toDouble()).roundToLong()
+                audio.jump(photo.id, track.id, target, play = audio.playing && target < track.durationMs)
+            }
+        }
 
         scope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -188,7 +192,7 @@ class PhotoViewerFragment : Fragment() {
         if (photo?.id != selectedId || (activeTrackId != null && photo?.tracks.orEmpty().none { it.id == activeTrackId })) {
             activeTrackId = null
             player?.release()
-            playbackDrag = null
+            fastForward = null
         }
         selected = photo
         if (photo != null) selectedId = photo.id
@@ -221,7 +225,7 @@ class PhotoViewerFragment : Fragment() {
     private fun activateTrack(trackId: String) {
         if (activeTrackId == trackId) return
         player?.release()
-        playbackDrag = null
+        fastForward = null
         activeTrackId = trackId
         render()
     }
@@ -334,7 +338,7 @@ class PhotoViewerFragment : Fragment() {
 
     private fun beginRecording(host: MainActivity, id: String, overwriteId: String?) {
         if (selected?.id != id || model.recordingState.value != null) return
-        playbackDrag = null
+        fastForward = null
         player?.release()
         render()
         host.requestRecording(id, overwriteId)
@@ -343,7 +347,7 @@ class PhotoViewerFragment : Fragment() {
     private fun beginCaptionEdit(photoId: String, trackId: String?, box: CaptionBox) {
         selected?.takeIf { it.id == photoId && it.hasCaption(trackId) } ?: return
         if (captionEdit != null || model.recordingState.value != null || !box.beginEdit()) return
-        finishPlaybackDrag(commit = false, allowResume = false)
+        finishFastForward(commit = false, allowResume = false)
         player?.pause()
         captionEdit = CaptionEdit(box, photoId, trackId)
         render()
@@ -519,46 +523,37 @@ class PhotoViewerFragment : Fragment() {
         })
     }
 
-    private fun startPlaybackDrag(direction: PlaybackDirection, horizontalSpan: Float) {
-        val audio = player ?: return
-        val photo = selected ?: return
-        val track = currentTrack(photo) ?: return
-        if (audio.loading || track.durationMs <= 0 || (photo.tracks.size > 1 && activeTrackId == null)) return
+    private fun startFastForward(): Boolean {
+        val audio = player ?: return false
+        val photo = selected ?: return false
+        val track = currentTrack(photo) ?: return false
+        if (audio.loading || track.durationMs <= 0 || (photo.tracks.size > 1 && activeTrackId == null)) return false
         activateTrack(track.id)
-        val duration = track.durationMs
+        val start = audio.position.coerceIn(0, track.durationMs)
+        if (audio.atEnd || start >= track.durationMs) return false
+        val wasPlaying = audio.playing
         val rate = model.seekSpeed
-        val drag = PlaybackDrag(direction, audio.position.coerceIn(0, duration), audio.playing, duration,
-            SystemClock.elapsedRealtime(), rate, horizontalSpan.coerceAtLeast(1f))
-        playbackDrag = drag
-        when (direction) {
-            PlaybackDirection.FORWARD -> {
-                drag.accelerating = audio.speedUp(rate)
-                if (!drag.accelerating) audio.pause()
-            }
-            PlaybackDirection.REWIND -> audio.pause()
-            PlaybackDirection.HORIZONTAL -> Unit
-        }
+        val accelerating = wasPlaying && audio.speedUp(rate)
+        if (wasPlaying && !accelerating) audio.pause()
+        fastForward = FastForward(start, wasPlaying, SystemClock.elapsedRealtime(), rate, accelerating)
+        render()
+        return true
     }
 
-    private fun dragPosition(drag: PlaybackDrag, duration: Long, now: Long): Long = when {
-        !drag.accelerating -> drag.preview(now)
-        player?.playing == true -> player?.position?.coerceIn(drag.startPosition, duration) ?: drag.startPosition
-        else -> duration
-    }
+    private fun fastForwardPosition(hold: FastForward, duration: Long, now: Long): Long =
+        if (player?.atEnd == true) duration
+        else if (hold.accelerating) player?.position?.coerceIn(hold.startPosition, duration) ?: hold.startPosition
+        else hold.preview(now, duration)
 
-    private fun finishPlaybackDrag(commit: Boolean, allowResume: Boolean = true) {
-        val drag = playbackDrag ?: return
+    private fun finishFastForward(commit: Boolean, allowResume: Boolean = true) {
+        val hold = fastForward ?: return
+        fastForward = null
         val photo = selected ?: return
         val track = currentTrack(photo) ?: return
         val audio = player ?: return
-        playbackDrag = null
-        if (!commit && drag.direction == PlaybackDirection.HORIZONTAL) {
-            render()
-            return
-        }
-        val target = if (commit) dragPosition(drag, track.durationMs, SystemClock.elapsedRealtime())
-            else drag.startPosition
-        val resume = allowResume && drag.wasPlaying && target < track.durationMs
+        val target = if (commit) fastForwardPosition(hold, track.durationMs, SystemClock.elapsedRealtime())
+            else hold.startPosition
+        val resume = allowResume && hold.wasPlaying && target < track.durationMs
         audio.jump(photo.id, track.id, target, resume)
     }
 
@@ -567,24 +562,16 @@ class PhotoViewerFragment : Fragment() {
         val recording = model.recordingState.value?.takeIf { it.photoId == selected?.id }
         ui.recordingTime.isVisible = recording != null
         if (recording != null) ui.recordingTime.text = recording.since?.let { audioTime(now - it) } ?: "保存中…"
-        if (!ui.play.isVisible) {
-            ui.play.progress = null
-            return
-        }
-        val photo = selected
-        val duration = currentTrack(photo)?.durationMs ?: 0
-        val drag = playbackDrag
-        val position = drag?.let { dragPosition(it, duration, now) } ?: player?.position ?: 0
-        val playing = player?.playing == true
-        val label = when {
-            playing -> "暂停 " + audioTime(position)
-            drag != null -> "定位 " + audioTime(position)
-            player?.loading == true -> "加载中…"
-            (photo?.tracks?.size ?: 0) > 1 -> "播放"
-            else -> "播放 " + audioTime(duration)
-        }
-        if (ui.play.button.text != label) ui.play.button.text = label
-        ui.play.progress = if (playing && duration > 0) (position.toFloat() / duration).coerceIn(0f, 1f) else null
+        val duration = currentTrack(selected)?.durationMs ?: 0
+        val hold = fastForward
+        val position = (if (player?.atEnd == true) duration
+            else hold?.let { fastForwardPosition(it, duration, now) } ?: player?.position ?: 0)
+            .coerceIn(0, duration)
+        val playing = player?.playing == true || (hold?.wasPlaying == true && position < duration)
+        val time = audioTime(if (position == 0L) duration else position)
+        val fraction = if (duration > 0) position.toFloat() / duration else 0f
+        val expanded = ui.play.isVisible && player?.hasStarted == true && player?.atEnd == false
+        ui.play.render(ui.play.isVisible && playing, expanded, time, position > 0, fraction)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -594,7 +581,7 @@ class PhotoViewerFragment : Fragment() {
     }
 
     override fun onPause() {
-        finishPlaybackDrag(commit = false, allowResume = false)
+        finishFastForward(commit = false, allowResume = false)
         player?.pause()
         model.stopRecording()
         super.onPause()
@@ -609,7 +596,7 @@ class PhotoViewerFragment : Fragment() {
         pageCallback?.let { ui?.pager?.unregisterOnPageChangeCallback(it) }
         ui?.pager?.adapter = null
         pageCallback = null
-        playbackDrag = null
+        fastForward = null
         player?.release()
         player = null
         super.onDestroyView()
@@ -682,11 +669,12 @@ internal class ViewerView(context: Context) : FrameLayout(context) {
                 addView(pager, LinearLayout.LayoutParams(-1, 0, 1f))
             }
         }, LayoutParams(-1, -1))
+        val floatingBottomMargin = context.dp(16)
         addView(play, LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
-            bottomMargin = context.dp(12)
+            bottomMargin = floatingBottomMargin
         })
         addView(record, LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply {
-            bottomMargin = context.dp(16)
+            bottomMargin = floatingBottomMargin
             marginEnd = context.dp(16)
         })
         addView(recordingTime, LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply {

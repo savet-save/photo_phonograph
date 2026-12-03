@@ -54,12 +54,12 @@ class SettingsFragment : Fragment() {
         page.heading("播放")
         val speeds = listOf(1.5f, DEFAULT_SEEK_SPEED, 3f, 4f)
         fun speedLabel(speed: Float) = speed.toString().removeSuffix(".0") + "x"
-        fun speedTitle() = "快进／快退速度 · " + speedLabel(model.seekSpeed)
+        fun speedTitle() = "快进速度 · " + speedLabel(model.seekSpeed)
         val playbackSpeed = context.actionButton(speedTitle()) {}.apply { id = R.id.playback_seek_speed }
         page.body.addView(playbackSpeed, LinearLayout.LayoutParams(-2, -2))
         playbackSpeed.setOnClickListener {
             MaterialAlertDialogBuilder(context)
-                .setTitle("快进／快退速度")
+                .setTitle("快进速度")
                 .setSingleChoiceItems(speeds.map(::speedLabel).toTypedArray(), speeds.indexOf(model.seekSpeed)) { dialog, index ->
                     model.seekSpeed = speeds[index]
                     playbackSpeed.text = speedTitle()

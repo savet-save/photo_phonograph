@@ -229,7 +229,7 @@ class DeviceSmokeTest {
         val uri = if (gallery) {
             store.saveToGallery(export, draft)
         } else {
-            val file = export.copyTo(File(shared, draft.exportName()))
+            val file = export.copyTo(File(shared, draft.exportName(app)))
             FileProvider.getUriForFile(app, "${app.packageName}.files", file)
         }
         try {
@@ -461,9 +461,11 @@ class DeviceSmokeTest {
             library.photos.mapNotNull { photos -> photos.firstOrNull { it.id == OnboardingPhoto.ID } }.first()
         }
         library.installOnboardingPhoto()
+        val sampleName = app.getString(R.string.onboarding_filename)
+        val sampleCaptions = OnboardingPhoto.captions(app)
         assertEquals(1, library.photos.first().count { it.id == sample.id })
-        assertEquals(OnboardingPhoto.NAME, sample.name)
-        assertEquals(OnboardingPhoto.captions, sample.tracks.map { it.caption })
+        assertEquals(sampleName, sample.name)
+        assertEquals(sampleCaptions, sample.tracks.map { it.caption })
         assertEquals(listOf(1, 2), sample.tracks.map { it.number })
         sample.tracks.forEach { track ->
             assertTrue(track.durationMs > 0)
@@ -472,13 +474,13 @@ class DeviceSmokeTest {
         }
 
         ActivityScenario.launch<MainActivity>(Intent(app, MainActivity::class.java)).use { screen ->
-            untilDisplayed(screen, OnboardingPhoto.NAME)
+            untilDisplayed(screen, sampleName)
             screen.onActivity { activity ->
-                val title = checkNotNull(activity.window.decorView.findText(OnboardingPhoto.NAME))
+                val title = checkNotNull(activity.window.decorView.findText(sampleName))
                 assertTrue((title.parent.parent as View).performClick())
             }
-            photoViewport(screen, OnboardingPhoto.NAME)
-            val (first, second) = OnboardingPhoto.captions
+            photoViewport(screen, sampleName)
+            val (first, second) = sampleCaptions
             untilDisplayed(screen, first.text)
             untilDisplayed(screen, second.text)
 

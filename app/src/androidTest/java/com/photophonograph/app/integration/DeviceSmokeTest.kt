@@ -1,5 +1,7 @@
 package com.photophonograph.app.integration
 
+import android.accessibilityservice.AccessibilityServiceInfo
+
 import android.app.Activity
 import android.app.Instrumentation
 import android.content.ClipData
@@ -70,6 +72,7 @@ import com.photophonograph.app.ui.MainActivity
 import com.photophonograph.app.ui.album.LibraryFragment
 import com.photophonograph.app.ui.camera.CameraActivity
 import com.photophonograph.app.ui.common.dp
+import com.photophonograph.app.ui.common.viewerColor
 import com.photophonograph.app.ui.info.AboutFragment
 import com.photophonograph.app.ui.info.ReleaseUpdateViewModel
 import com.photophonograph.app.ui.info.SettingsFragment
@@ -421,8 +424,10 @@ class DeviceSmokeTest {
         }
     }
 
+    @Suppress("DEPRECATION")
     private fun untilSystemBars(screen: ActivityScenario<MainActivity>, orientation: Int, fullscreen: Boolean) {
         val deadline = SystemClock.elapsedRealtime() + 8_000
+        var lastState = "no window insets"
         val barTypes = listOf(WindowInsetsCompat.Type.statusBars(), WindowInsetsCompat.Type.navigationBars())
         val behavior = if (fullscreen) WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             else WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
@@ -436,21 +441,30 @@ class DeviceSmokeTest {
                     (if (fullscreen) 0 else WindowInsetsCompat.Type.systemBars())
                 val padding = Insets.of(root.paddingLeft, root.paddingTop, root.paddingRight, root.paddingBottom)
                 val controller = WindowCompat.getInsetsController(activity.window, root)
-                val barsMatch = barTypes.all { type ->
-                    insets.getInsetsIgnoringVisibility(type) == Insets.NONE || insets.isVisible(type) != fullscreen
+                val barsMatch = if (Build.VERSION.SDK_INT >= 30) {
+                    barTypes.all { type ->
+                        insets.getInsetsIgnoringVisibility(type) == Insets.NONE || insets.isVisible(type) != fullscreen
+                    }
+                } else {
+                    val legacyBars = View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    val flags = activity.window.decorView.systemUiVisibility and legacyBars
+                    flags == if (fullscreen) legacyBars else 0
                 }
                 val rootBounds = Rect()
                 val photoBounds = Rect()
                 val fillsWindow = (pager?.getGlobalVisibleRect(photoBounds) == true && root.getGlobalVisibleRect(rootBounds) &&
                     photoBounds.bottom == rootBounds.bottom - padding.bottom)
+                val safeInsets = insets.getInsetsIgnoringVisibility(insetTypes)
+                lastState = "orientation=${activity.resources.configuration.orientation}, barsMatch=$barsMatch, " +
+                    "behavior=${controller.systemBarsBehavior}, padding=$padding, safeInsets=$safeInsets, pager=${pager != null}"
                 ready = activity.resources.configuration.orientation == orientation && controller.systemBarsBehavior == behavior &&
-                    barsMatch && padding == insets.getInsets(insetTypes) &&
+                    barsMatch && padding == safeInsets &&
                     (if (fullscreen) fillsWindow else pager == null)
             }
             if (ready) return
             SystemClock.sleep(50)
         } while (SystemClock.elapsedRealtime() < deadline)
-        throw AssertionError("System bars did not reach the expected state (fullscreen=$fullscreen, orientation=$orientation)")
+        throw AssertionError("Unexpected system bars (fullscreen=$fullscreen, orientation=$orientation): $lastState")
     }
 
     @Test
@@ -713,11 +727,19 @@ class DeviceSmokeTest {
                         screenshot.recycle()
                     }
                 }
-                val backdrop = sampleBackdrop()
+                val backdropDeadline = SystemClock.elapsedRealtime() + 5_000
+                var backdrop = sampleBackdrop()
+                while (backdrop != viewerColor && SystemClock.elapsedRealtime() < backdropDeadline) {
+                    SystemClock.sleep(50)
+                    backdrop = sampleBackdrop()
+                }
+                assertEquals("The photo viewer backdrop should finish its enter transition", viewerColor, backdrop)
                 openSelection()
                 checkCaptionChoice(trackDate, checked = true)
                 val popupBounds = Rect().apply {
-                    checkNotNull(instrumentation.uiAutomation.rootInActiveWindow).getBoundsInScreen(this)
+                    checkNotNull(appWindowRoots().firstOrNull {
+                        it.findAccessibilityNodeInfosByText(selectionTitle).isNotEmpty()
+                    }).getBoundsInScreen(this)
                 }
                 assertTrue(popupBounds.width() < viewerBounds.width())
                 assertTrue(popupBounds.bottom > viewerBounds.bottom - viewerBounds.height() / 5)
@@ -881,6 +903,14 @@ class DeviceSmokeTest {
     }
 
     private fun enterCaptionEdit(screen: ActivityScenario<MainActivity>, text: String? = null): Rect {
+        val deadline = SystemClock.elapsedRealtime() + 5_000
+        var focused = false
+        do {
+            screen.onActivity { focused = it.hasWindowFocus() }
+            if (focused) break
+            SystemClock.sleep(50)
+        } while (SystemClock.elapsedRealtime() < deadline)
+        assertTrue("The photo window must have focus before a caption gesture", focused)
         val area = captionArea(screen, text)
         val down = SystemClock.uptimeMillis()
         sendTouch(down, MotionEvent.ACTION_DOWN, area.exactCenterY(), area.exactCenterX())
@@ -1256,10 +1286,10 @@ class DeviceSmokeTest {
     @Suppress("DEPRECATION")
     private fun checkCaptionChoice(label: String, checked: Boolean, toggle: Boolean = false) {
         val deadline = SystemClock.elapsedRealtime() + 5_000
-        val automation = instrumentation.uiAutomation
         do {
-            val row = automation.rootInActiveWindow?.findAccessibilityNodeInfosByText(label)
-                ?.firstOrNull { it.isCheckable }
+            val row = appWindowRoots().firstNotNullOfOrNull { root ->
+                root.findAccessibilityNodeInfosByText(label).firstOrNull { it.isCheckable && it.isVisibleToUser }
+            }
             if (row != null) {
                 assertEquals("Checkbox <$label>", checked, row.isChecked)
                 if (toggle) assertTrue("Checkbox <$label> could not be toggled",
@@ -1273,21 +1303,34 @@ class DeviceSmokeTest {
 
     private fun clickDialogButton(title: String, bodyText: String, button: String, click: Boolean = true) {
         val deadline = SystemClock.elapsedRealtime() + 5_000
-        val automation = instrumentation.uiAutomation
         do {
-            val root = automation.rootInActiveWindow
-            if (root?.findAccessibilityNodeInfosByText(title)?.isNotEmpty() == true) {
-                assertTrue("Dialog <$title> did not show <$bodyText>",
-                    root.findAccessibilityNodeInfosByText(bodyText).isNotEmpty())
-                val action = root.findAccessibilityNodeInfosByText(button).firstOrNull { it.isClickable }
-                assertNotNull("Dialog <$title> did not offer <$button>", action)
-                if (click) assertTrue(action?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true)
+            val action = appWindowRoots().firstNotNullOfOrNull { root ->
+                if (root.findAccessibilityNodeInfosByText(title).isEmpty() ||
+                    root.findAccessibilityNodeInfosByText(bodyText).isEmpty()
+                ) null else root.findAccessibilityNodeInfosByText(button)
+                    .firstOrNull { it.isClickable && it.isVisibleToUser }
+            }
+            if (action != null) {
+                if (click) assertTrue(action.performAction(AccessibilityNodeInfo.ACTION_CLICK))
                 instrumentation.waitForIdleSync()
                 return
             }
             SystemClock.sleep(50)
         } while (SystemClock.elapsedRealtime() < deadline)
-        throw AssertionError("Dialog <$title> did not appear")
+        throw AssertionError("Dialog <$title> did not show <$bodyText> with action <$button>")
+    }
+
+    private fun appWindowRoots(): List<AccessibilityNodeInfo> {
+        val automation = instrumentation.uiAutomation
+        val info = automation.serviceInfo
+        val flag = AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+        if (info.flags and flag == 0) {
+            info.flags = info.flags or flag
+            automation.serviceInfo = info
+        }
+        val packageName = instrumentation.targetContext.packageName
+        return (listOfNotNull(automation.rootInActiveWindow) + automation.windows.mapNotNull { it.root })
+            .filter { it.packageName == packageName }
     }
 
     private data class PhotoViewport(val area: Rect, val scale: Float, val left: Float)

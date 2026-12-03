@@ -155,7 +155,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus && photoViewerFullscreen) updateSystemBars()
+        if (hasFocus) updateSystemBars()
     }
 
     private fun updateSystemBars() {

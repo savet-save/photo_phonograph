@@ -455,9 +455,14 @@ class DeviceSmokeTest {
                 val fillsWindow = (pager?.getGlobalVisibleRect(photoBounds) == true && root.getGlobalVisibleRect(rootBounds) &&
                     photoBounds.bottom == rootBounds.bottom - padding.bottom)
                 val safeInsets = insets.getInsetsIgnoringVisibility(insetTypes)
+                val behaviorMatches = when {
+                    !fullscreen -> true
+                    Build.VERSION.SDK_INT >= 30 -> controller.systemBarsBehavior == behavior
+                    else -> activity.window.decorView.systemUiVisibility and View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY != 0
+                }
                 lastState = "orientation=${activity.resources.configuration.orientation}, barsMatch=$barsMatch, " +
                     "behavior=${controller.systemBarsBehavior}, padding=$padding, safeInsets=$safeInsets, pager=${pager != null}"
-                ready = activity.resources.configuration.orientation == orientation && controller.systemBarsBehavior == behavior &&
+                ready = activity.resources.configuration.orientation == orientation && behaviorMatches &&
                     barsMatch && padding == safeInsets &&
                     (if (fullscreen) fillsWindow else pager == null)
             }

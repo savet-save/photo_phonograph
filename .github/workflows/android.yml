@@ -73,5 +73,8 @@ jobs:
           ram-size: ${{ matrix.api == 36 && '4096M' || '' }}
           disable-animations: true
           script: |
-            bash ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.expectedSdk=${{ matrix.api }} -Pandroid.testInstrumentationRunnerArguments.expectedPageSize=${{ matrix.pagesize }} || { result=$?; adb logcat -d -b crash; adb logcat -d -b events -s am_kill am_proc_died; adb logcat -d -t 1000; exit "$result"; }
+            # Start gesture tests with the system's full-screen tutorial already acknowledged.
+            adb shell settings put secure immersive_mode_confirmations confirmed
+            adb shell settings put global heads_up_notifications_enabled 0
+            bash ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.expectedSdk=${{ matrix.api }} -Pandroid.testInstrumentationRunnerArguments.expectedPageSize=${{ matrix.pagesize }} || { result=$?; adb shell dumpsys window | grep -E 'mCurrentFocus|mFocusedApp' || true; adb logcat -d -b crash; adb logcat -d -b events -s am_kill am_proc_died; adb logcat -d -t 1000; exit "$result"; }
             adb logcat -d -s PhotoPhonographTest:I | grep -F "Runtime: API ${{ matrix.api }}, page size ${{ matrix.pagesize }} bytes"

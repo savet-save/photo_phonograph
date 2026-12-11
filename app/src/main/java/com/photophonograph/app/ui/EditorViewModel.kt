@@ -57,7 +57,7 @@ internal class EditorViewModel(application: Application) : AndroidViewModel(appl
     sealed interface Event {
         data class OpenPhotos(val ids: List<String>) : Event
         data class Message(val text: String) : Event
-        data class Share(val file: File, val mime: String) : Event
+        data class Share(val file: File, val mime: String, val toWeChat: Boolean) : Event
     }
 
     private data class ActiveRecording(
@@ -284,13 +284,17 @@ internal class EditorViewModel(application: Application) : AndroidViewModel(appl
 
     fun exportVideo(id: String, trackId: String, uri: Uri) =
         saveExport(uri, R.string.saved_video, R.string.export_video_failed) {
-            exportingVideos.value++
-            try {
-                library.exportVideo(id, trackId, uri)
-            } finally {
-                exportingVideos.value--
-            }
+            whileGeneratingVideo { library.exportVideo(id, trackId, uri) }
         }
+
+    private suspend fun <T> whileGeneratingVideo(generate: suspend () -> T): T {
+        exportingVideos.value++
+        try {
+            return generate()
+        } finally {
+            exportingVideos.value--
+        }
+    }
 
     private fun saveExport(uri: Uri?, saved: Int, failed: Int, write: suspend () -> Unit) =
         action(app.getString(failed)) {
@@ -305,10 +309,19 @@ internal class EditorViewModel(application: Application) : AndroidViewModel(appl
             }
         }
 
-    fun share(id: String) = action(app.getString(R.string.share_file_failed)) {
-        val (file, mime) = library.share(id)
-        eventChannel.send(Event.Share(file, mime))
+    fun share(id: String) = share(toWeChat = false) { library.share(id) }
+
+    fun sharePhonographToWeChat(id: String) = share(toWeChat = true) { library.share(id, phonographFile = true) }
+
+    fun shareVideoToWeChat(id: String, trackId: String) = share(toWeChat = true) {
+        whileGeneratingVideo { library.shareVideo(id, trackId) }
     }
+
+    private fun share(toWeChat: Boolean, prepare: suspend () -> Pair<File, String>) =
+        action(app.getString(R.string.share_file_failed)) {
+            val (file, mime) = prepare()
+            eventChannel.send(Event.Share(file, mime, toWeChat))
+        }
 
     fun message(text: String) { eventChannel.trySend(Event.Message(text)) }
 

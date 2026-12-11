@@ -38,6 +38,7 @@ import com.photophonograph.app.data.photo.PhotoContainer
 import com.photophonograph.app.data.photo.PhotoFormat
 import com.photophonograph.app.ui.album.LibraryFragment
 import com.photophonograph.app.ui.common.applySystemInsets
+import com.photophonograph.app.ui.common.chooseTrack
 import com.photophonograph.app.ui.camera.CameraActivity
 import com.photophonograph.app.ui.common.showActions
 import com.photophonograph.app.ui.info.AboutFragment
@@ -225,7 +226,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    internal fun exportChoices(photo: LibraryPhoto, chooseVideoTrack: () -> Unit) {
+    internal fun exportChoices(photo: LibraryPhoto) {
         val options = buildList {
             if (Build.VERSION.SDK_INT >= 29) add(getString(R.string.save_to_gallery) to { model.export(photo.id, gallery = true) })
             add(getString(R.string.save_as_file) to {
@@ -235,7 +236,11 @@ class MainActivity : AppCompatActivity() {
                     PhotoFormat.PNG -> pngDocument.launch(photo.exportName(this@MainActivity))
                 }
             })
-            add(getString(R.string.export_as_video) to chooseVideoTrack)
+            add(getString(R.string.export_as_video) to {
+                chooseTrack(getString(R.string.select_video_track), photo.tracks) { track ->
+                    createVideoDocument(photo, track.id)
+                }
+            })
             add(getString(R.string.export_as_phonograph_file) to {
                 exportPhoto = photo.id
                 phonographDocument.launch(photo.exportName(this@MainActivity, "pph"))
@@ -245,7 +250,7 @@ class MainActivity : AppCompatActivity() {
         showActions(if (photo.hasPendingTranscription) getString(R.string.export_current_version) else getString(R.string.export_phonograph_photo), options)
     }
 
-    internal fun createVideoDocument(photo: LibraryPhoto, trackId: String) {
+    private fun createVideoDocument(photo: LibraryPhoto, trackId: String) {
         exportPhoto = photo.id
         exportTrack = trackId
         videoDocument.launch(photo.exportName(this, "mp4"))
@@ -305,8 +310,32 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    internal fun shareNearby(ids: List<String>) {
-        nav.navigate(R.id.nearbyShareFragment, bundleOf(NearbyShareFragment.IDS to ids.toTypedArray()))
+    internal fun shareChoices(photos: List<LibraryPhoto>) {
+        if (photos.isEmpty()) return
+        showActions(getString(R.string.share_options), listOf(
+            getString(R.string.share_video_to_wechat) to {
+                chooseWeChatPhoto(photos) { photo ->
+                    chooseTrack(getString(R.string.select_video_track), photo.tracks) { track ->
+                        model.shareVideoToWeChat(photo.id, track.id)
+                    }
+                }
+            },
+            getString(R.string.share_phonograph_to_wechat) to { chooseWeChatPhoto(photos) { model.sharePhonographToWeChat(it.id) } },
+            getString(R.string.nearby_share) to {
+                nav.navigate(R.id.nearbyShareFragment, bundleOf(NearbyShareFragment.IDS to photos.map { it.id }.toTypedArray()))
+            },
+        ))
+    }
+
+    private fun chooseWeChatPhoto(photos: List<LibraryPhoto>, share: (LibraryPhoto) -> Unit) {
+        val recordings = photos.filter(LibraryPhoto::hasAudio)
+        when (recordings.size) {
+            0 -> model.message(getString(R.string.record_before_export))
+            1 -> share(recordings.single())
+            else -> showActions(getString(R.string.select_photo_to_share), recordings.map { photo ->
+                photo.name to { share(photo) }
+            }, singleLine = true)
+        }
     }
 
     private fun openIncoming(intent: Intent) {
@@ -334,12 +363,29 @@ class MainActivity : AppCompatActivity() {
     private fun share(event: EditorViewModel.Event.Share) {
         val uri = FileProvider.getUriForFile(this, packageName + ".files", event.file)
         val share = Intent(Intent.ACTION_SEND).apply {
-            type = event.mime
+            type = if (event.toWeChat && event.mime == PhotoContainer.DOCUMENT_MIME) "application/octet-stream" else event.mime
             putExtra(Intent.EXTRA_STREAM, uri)
             clipData = ClipData.newUri(contentResolver, event.file.name, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        startActivity(Intent.createChooser(share, getString(R.string.share_phonograph_photo)))
+        val chooser = Intent.createChooser(share, getString(R.string.share_phonograph_photo))
+        if (event.toWeChat) {
+            try {
+                startActivity(Intent(share).setPackage("com.tencent.mm"))
+                return
+            } catch (_: ActivityNotFoundException) {
+                // The installed version may not have a receiver for this MIME type.
+            } catch (_: SecurityException) {
+                // Let Android present other available share targets.
+            }
+            MaterialAlertDialogBuilder(this)
+                .setMessage(R.string.share_wechat_unavailable)
+                .setNegativeButton(R.string.cancel, null)
+                .setPositiveButton(R.string.share_with_system) { _, _ -> startActivity(chooser) }
+                .show()
+        } else {
+            startActivity(chooser)
+        }
     }
 
     override fun onStop() {

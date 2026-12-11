@@ -281,20 +281,24 @@ internal class PhotoLibrary(private val context: Context, private val dao: Libra
         }
     }
 
-    suspend fun exportVideo(id: String, trackId: String, uri: Uri) = withContext(Dispatchers.IO) {
+    suspend fun exportVideo(id: String, trackId: String, uri: Uri) = writeVideo(id, trackId) { _, output ->
+        store.copyToUri(output, uri)
+    }
+
+    private suspend fun <T> writeVideo(id: String, trackId: String, save: (LibraryPhoto, File) -> T): T = withContext(Dispatchers.IO) {
         videoExportLock.withLock {
             val temp = cache.workspace("export-")
             try {
-                val (bitmap, recording) = onDisk {
+                val (photo, bitmap, recording) = onDisk {
                     val photo = find(id)
                     val track = photo.findTrack(trackId)
                     val audio = copyAudio(photo, track, temp)
-                    store.decode(image(photo), PhotoVideo.MAX_SIDE) to TrackRecording(track, audio)
+                    Triple(photo, store.decode(image(photo), PhotoVideo.MAX_SIDE), TrackRecording(track, audio))
                 }
                 try {
                     val output = File(temp, "output.mp4")
                     PhotoVideo.write(bitmap, recording, output)
-                    store.copyToUri(output, uri)
+                    save(photo, output)
                 } finally {
                     bitmap.recycle()
                 }
@@ -304,19 +308,33 @@ internal class PhotoLibrary(private val context: Context, private val dao: Libra
         }
     }
 
-    suspend fun share(id: String): Pair<File, String> {
-        var workspace: File? = null
+    suspend fun share(id: String, phonographFile: Boolean = false): Pair<File, String> = prepareShare { directory ->
+        val (photo, file) = prepareExport(id, directory)
+        val extension = if (phonographFile) "pph" else photo.format.extension
+        val mime = if (phonographFile) PhotoContainer.DOCUMENT_MIME else photo.format.mime
+        nameShareFile(file, directory, photo, extension) to mime
+    }
+
+    suspend fun shareVideo(id: String, trackId: String): Pair<File, String> = prepareShare { directory ->
+        writeVideo(id, trackId) { photo, file ->
+            nameShareFile(file, directory, photo, "mp4") to "video/mp4"
+        }
+    }
+
+    private suspend fun prepareShare(prepare: suspend (File) -> Pair<File, String>) = withContext(Dispatchers.IO) {
+        val directory = cache.shareWorkspace()
         try {
-            val directory = withContext(Dispatchers.IO) { cache.shareWorkspace().also { workspace = it } }
-            val (photo, file) = prepareExport(id, directory)
-            val named = File(directory, photo.exportName(context))
-            withContext(Dispatchers.IO) { Files.move(file.toPath(), named.toPath()) }
-            cache.release(directory)
-            return named to photo.format.mime
+            prepare(directory).also { cache.release(directory) }
         } catch (error: Exception) {
-            withContext(NonCancellable + Dispatchers.IO) { workspace?.let(cache::discard) }
+            cache.discard(directory)
             throw error
         }
+    }
+
+    private fun nameShareFile(source: File, directory: File, photo: LibraryPhoto, extension: String): File {
+        val filename = photo.exportName(context, extension).substringAfterLast('/').substringAfterLast('\\')
+            .filterNot(Char::isISOControl)
+        return Files.move(source.toPath(), File(directory, filename).toPath()).toFile()
     }
 
     suspend fun reconcile() {

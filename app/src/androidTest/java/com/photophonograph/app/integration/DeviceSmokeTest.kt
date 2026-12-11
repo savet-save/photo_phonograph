@@ -657,7 +657,7 @@ class DeviceSmokeTest {
     }
 
     @Test
-    fun exportsSelectedTrackAsVideoAndAllTracksAsPhonographFile() = runBlocking {
+    fun exportsAndSharesSelectedTrackAsVideoAndAllTracksAsPhonographFile() = runBlocking {
         val app = instrumentation.targetContext.applicationContext as PhotoApp
         val library = app.library
         val store = PhotoStore(app)
@@ -673,7 +673,7 @@ class DeviceSmokeTest {
         val recordings = (1..2).map { number ->
             val audio = temp.newFile("export-track-$number.m4a")
             app.assets.open(OnboardingPhoto.audioAsset(number)).use { input -> audio.outputStream().use { input.copyTo(it) } }
-            val caption = PhotoCaption("音轨 $number", bounds = CaptionBounds(0.1f, 0.65f, 0.8f, 0.25f))
+            val caption = PhotoCaption("音轨 $number", "第 $number 条录音", CaptionBounds(0.1f, 0.65f, 0.8f, 0.25f))
             TrackRecording(AudioTrack("track-$number", number, Audio.durationMs(audio), null, TranscriptStatus.EDITED, caption), audio)
         }
         val draft = (store.import(Uri.fromFile(source), temp.newFolder()) as PhotoStore.Import.Ready).draft
@@ -719,6 +719,64 @@ class DeviceSmokeTest {
                 }
             } finally {
                 reader.release()
+            }
+
+            val outgoing = Channel<Intent>(2)
+            val monitor = object : Instrumentation.ActivityMonitor() {
+                override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
+                    if (intent.action != Intent.ACTION_SEND || intent.`package` != "com.tencent.mm") return null
+                    outgoing.trySend(Intent(intent))
+                    return Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null)
+                }
+            }
+            instrumentation.addMonitor(monitor)
+            try {
+                ActivityScenario.launch<MainActivity>(Intent(app, MainActivity::class.java)).use { screen ->
+                    untilDisplayed(screen, photo.name)
+                    screen.onActivity { it.showPhoto(photo.id) }
+                    photoViewport(screen, photo.name)
+                    val nearby = app.getString(R.string.nearby_share)
+                    val shareTitle = app.getString(R.string.share_options)
+                    val shareVideo = app.getString(R.string.share_video_to_wechat)
+                    val shareFile = app.getString(R.string.share_phonograph_to_wechat)
+                    fun openShareMenu() {
+                        screen.onActivity { assertTrue(it.findViewById<View>(R.id.photo_more).performClick()) }
+                        clickDialogButton(app.getString(R.string.photo_actions), shareTitle, shareTitle)
+                    }
+
+                    openShareMenu()
+                    clickDialogButton(shareTitle, shareVideo, nearby, click = false)
+                    clickDialogButton(shareTitle, shareFile, shareFile)
+                    val fileIntent = withTimeout(15_000) { outgoing.receive() }
+                    assertEquals("application/octet-stream", fileIntent.type)
+                    assertTrue(fileIntent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
+                    val fileUri = checkNotNull(fileIntent.clipData).getItemAt(0).uri
+                    assertTrue(fileUri.lastPathSegment.orEmpty().endsWith(".pph"))
+                    val shared = (store.import(fileUri, temp.newFolder()) as PhotoStore.Import.Ready).draft
+                    assertEquals(recordings.map { it.track.caption }, shared.recordings.map { it.track.caption })
+
+                    openShareMenu()
+                    clickDialogButton(shareTitle, shareVideo, shareVideo)
+                    val trackTitle = app.getString(R.string.select_video_track)
+                    val secondTrack = "2. ${selected.track.caption.title}"
+                    clickDialogButton(trackTitle, secondTrack, secondTrack)
+                    val videoIntent = withTimeout(30_000) { outgoing.receive() }
+                    assertEquals("video/mp4", videoIntent.type)
+                    assertTrue(videoIntent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
+                    val videoUri = checkNotNull(videoIntent.clipData).getItemAt(0).uri
+                    assertTrue(videoUri.lastPathSegment.orEmpty().endsWith(".mp4"))
+                    val sharedVideo = MediaMetadataRetriever()
+                    try {
+                        sharedVideo.setDataSource(app, videoUri)
+                        val duration = checkNotNull(sharedVideo.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION))
+                        assertEquals(selected.track.durationMs.toDouble(), duration.toDouble(), 100.0)
+                    } finally {
+                        sharedVideo.release()
+                    }
+                }
+            } finally {
+                instrumentation.removeMonitor(monitor)
+                outgoing.close()
             }
         } finally {
             library.delete(photo.id)

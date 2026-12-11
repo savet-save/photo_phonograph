@@ -49,6 +49,8 @@ import com.photophonograph.app.ui.MainActivity
 import com.photophonograph.app.ui.common.accentColor
 import com.photophonograph.app.ui.common.accentContainer
 import com.photophonograph.app.ui.common.actionButton
+import com.photophonograph.app.ui.common.chooseTrack
+import com.photophonograph.app.ui.common.displayName
 import com.photophonograph.app.ui.common.dp
 import com.photophonograph.app.ui.common.iconButton
 import com.photophonograph.app.ui.common.inkColor
@@ -201,7 +203,7 @@ class PhotoViewerFragment : Fragment() {
             val photo = selected ?: return@setOnClickListener
             val track = photo.tracks.firstOrNull { it.id == activeTrackId }
             if (track != null) playTrack(photo, track)
-            else chooseTrack(getString(R.string.select_playback_track), photo.tracks) { playTrack(photo, it) }
+            else requireContext().chooseTrack(getString(R.string.select_playback_track), photo.tracks) { playTrack(photo, it) }
         }
         ui.play.setFastForwardListener(::startFastForward) { finishFastForward(commit = it) }
         ui.play.setSeekListener { fraction ->
@@ -316,7 +318,9 @@ class PhotoViewerFragment : Fragment() {
         val dialog = MaterialAlertDialogBuilder(requireContext())
             .setTitle(getString(R.string.record_again))
             .setNegativeButton(getString(R.string.cancel), null)
-        val overwrite = { chooseTrack(getString(R.string.select_overwrite_track), tracks) { beginRecording(host, photo.id, it.id) } }
+        val overwrite = {
+            requireContext().chooseTrack(getString(R.string.select_overwrite_track), tracks) { beginRecording(host, photo.id, it.id) }
+        }
         if (tracks.nextTrackNumber() != null) {
             dialog.setNeutralButton(getString(R.string.overwrite_track)) { _, _ -> overwrite() }
             dialog.setPositiveButton(getString(R.string.new_track)) { _, _ -> beginRecording(host, photo.id, null) }
@@ -327,24 +331,6 @@ class PhotoViewerFragment : Fragment() {
         dialog.show()
     }
 
-    private fun chooseTrack(title: String, tracks: List<AudioTrack>, select: (AudioTrack) -> Unit) {
-        when (tracks.size) {
-            0 -> Unit
-            1 -> select(tracks.single())
-            else -> requireContext().showActions(title, tracks.map { track ->
-                track.displayName() to { select(track) }
-            }, singleLine = true)
-        }
-    }
-
-    private fun AudioTrack.displayName(): String {
-        val name = caption.title.trim().replace(Regex("\\s+"), " ").ifBlank {
-            recordedAt?.let { DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(it)) }
-                ?: getString(R.string.recording_date_unknown)
-        }
-        return "$number. $name"
-    }
-
     private fun showCaptionSelection(photo: LibraryPhoto, anchor: View, adapter: PhotoPagerAdapter): Boolean {
         val tracks = photo.tracks
         val choices = if (tracks.isEmpty()) {
@@ -352,7 +338,7 @@ class PhotoViewerFragment : Fragment() {
             if (caption.text.isBlank()) return false
             listOf(STANDALONE_CAPTION_NUMBER to caption.title.ifBlank { getString(R.string.photo_caption) })
         } else {
-            tracks.filter { it.caption.text.isNotBlank() }.map { it.number to it.displayName() }
+            tracks.filter { it.caption.text.isNotBlank() }.map { it.number to it.displayName(requireContext()) }
         }
         if (choices.isEmpty()) return false
         if (captionSelection != null) return true
@@ -441,22 +427,19 @@ class PhotoViewerFragment : Fragment() {
         val actions = buildList {
             add(getString(R.string.file_details) to { showFileDetails(photo.id) })
             add(getString(R.string.edit_captions) to {
-                if (photo.hasAudio) chooseTrack(getString(R.string.select_edit_caption_track), photo.tracks) { editCaption(photo, it) }
-                else editCaption(photo, null)
+                if (photo.hasAudio) {
+                    requireContext().chooseTrack(getString(R.string.select_edit_caption_track), photo.tracks) { editCaption(photo, it) }
+                } else editCaption(photo, null)
             })
             if (photo.hasAudio) {
                 add(getString(R.string.retry_transcription) to {
-                    chooseTrack(getString(R.string.select_retry_transcription_track), photo.tracks) { model.retryTranscription(photo.id, it.id) }
-                })
-                add(getString(R.string.export_phonograph_photo) to {
-                    host.exportChoices(photo) {
-                        chooseTrack(getString(R.string.select_video_track), photo.tracks) { track ->
-                            host.createVideoDocument(photo, track.id)
-                        }
+                    requireContext().chooseTrack(getString(R.string.select_retry_transcription_track), photo.tracks) {
+                        model.retryTranscription(photo.id, it.id)
                     }
                 })
+                add(getString(R.string.export_phonograph_photo) to { host.exportChoices(photo) })
             }
-            add(getString(R.string.nearby_share) to { host.shareNearby(listOf(photo.id)) })
+            add(getString(R.string.share_options) to { host.shareChoices(listOf(photo)) })
             add(getString(R.string.remove_from_album) to { confirmRemoval(photo) })
         }
         requireContext().showActions(getString(R.string.photo_actions), actions)

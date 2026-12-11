@@ -253,7 +253,13 @@
     <string name="settings_storage">存储</string>
     <string name="share_count">分享（%1$d）</string>
     <string name="share_file_failed">无法生成分享文件</string>
+    <string name="share_options">分享</string>
     <string name="share_phonograph_photo">分享留声照片</string>
+    <string name="share_phonograph_to_wechat">分享专有格式到微信</string>
+    <string name="share_video_to_wechat">分享视频到微信</string>
+    <string name="share_wechat_unavailable">当前无法通过微信分享此文件</string>
+    <string name="share_with_system">打开系统分享</string>
+    <string name="select_photo_to_share">选择要分享到微信的留声照片</string>
     <string name="share_photo_count_limit">一次最多分享 %1$d 张照片</string>
     <string name="share_size_limit">分享文件超过大小限制</string>
     <string name="sort_modified">最近修改</string>

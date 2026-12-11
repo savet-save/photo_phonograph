@@ -176,7 +176,10 @@ class LibraryFragment : Fragment() {
             }
         }
         album.share.setOnClickListener {
-            if (!deleting && selected.isNotEmpty()) host.shareNearby(selected.toList())
+            if (!deleting && selected.isNotEmpty()) {
+                val photos = model.photos.value.associateBy(LibraryPhoto::id)
+                host.shareChoices(selected.mapNotNull(photos::get))
+            }
         }
         album.delete.setOnClickListener {
             val ids = selected.toSet()

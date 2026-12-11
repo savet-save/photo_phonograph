@@ -18,9 +18,12 @@ import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.button.MaterialButton
 import com.photophonograph.app.R
+import com.photophonograph.app.data.library.AudioTrack
 import com.photophonograph.app.data.library.LibraryPhoto
 import com.photophonograph.app.data.library.TranscriptStatus
 import com.photophonograph.app.utils.audioTime
+import java.text.DateFormat
+import java.util.Date
 
 internal val paperColor = Color.rgb(247, 245, 239)
 internal val inkColor = Color.rgb(25, 40, 34)
@@ -101,6 +104,24 @@ internal fun Context.showActions(title: String, actions: List<Pair<String, () ->
     dialog.behavior.skipCollapsed = true
     dialog.behavior.state = BottomSheetBehavior.STATE_EXPANDED
     dialog.show()
+}
+
+internal fun Context.chooseTrack(title: String, tracks: List<AudioTrack>, select: (AudioTrack) -> Unit) {
+    when (tracks.size) {
+        0 -> Unit
+        1 -> select(tracks.single())
+        else -> showActions(title, tracks.map { track ->
+            track.displayName(this) to { select(track) }
+        }, singleLine = true)
+    }
+}
+
+internal fun AudioTrack.displayName(context: Context): String {
+    val name = caption.title.trim().replace(Regex("\\s+"), " ").ifBlank {
+        recordedAt?.let { DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(it)) }
+            ?: context.getString(R.string.recording_date_unknown)
+    }
+    return "$number. $name"
 }
 
 internal fun LibraryPhoto.audioSummary(context: Context): String {

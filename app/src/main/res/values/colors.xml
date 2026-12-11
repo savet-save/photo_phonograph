@@ -1,5 +1,4 @@
 <resources>
-    <color name="launcher_background">#145A4A</color>
     <color name="playback_background">#145A4A</color>
     <color name="playback_foreground">#FFFFFF</color>
     <color name="playback_elapsed">#C0FFDD</color>

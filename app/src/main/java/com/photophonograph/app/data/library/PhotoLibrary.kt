@@ -13,6 +13,7 @@ import com.photophonograph.app.R
 import com.photophonograph.app.audio.Audio
 import com.photophonograph.app.data.photo.PhotoContainer
 import com.photophonograph.app.data.photo.PhotoFormat
+import com.photophonograph.app.data.photo.PhotoVideo
 import com.photophonograph.app.utils.ResourceIOException
 import java.io.Closeable
 import java.io.File
@@ -40,6 +41,7 @@ internal class PhotoLibrary(private val context: Context, private val dao: Libra
     private val root = File(context.filesDir, "library")
     private val onboarding = context.getSharedPreferences("onboarding", Context.MODE_PRIVATE)
     private val lock = Mutex()
+    private val videoExportLock = Mutex()
     val photos = dao.observePhotos()
 
     fun import(uri: Uri, workspace: File, filename: String? = null) = store.import(uri, workspace, filename)
@@ -279,6 +281,29 @@ internal class PhotoLibrary(private val context: Context, private val dao: Libra
         }
     }
 
+    suspend fun exportVideo(id: String, trackId: String, uri: Uri) = withContext(Dispatchers.IO) {
+        videoExportLock.withLock {
+            val temp = cache.workspace("export-")
+            try {
+                val (bitmap, recording) = onDisk {
+                    val photo = find(id)
+                    val track = photo.findTrack(trackId)
+                    val audio = copyAudio(photo, track, temp)
+                    store.decode(image(photo), PhotoVideo.MAX_SIDE) to TrackRecording(track, audio)
+                }
+                try {
+                    val output = File(temp, "output.mp4")
+                    PhotoVideo.write(bitmap, recording, output)
+                    store.copyToUri(output, uri)
+                } finally {
+                    bitmap.recycle()
+                }
+            } finally {
+                cache.discard(temp)
+            }
+        }
+    }
+
     suspend fun share(id: String): Pair<File, String> {
         var workspace: File? = null
         try {
@@ -367,15 +392,17 @@ internal class PhotoLibrary(private val context: Context, private val dao: Libra
     private fun snapshotAudio(photo: LibraryPhoto, track: AudioTrack): AudioSnapshot {
         val workspace = cache.workspace("playback-")
         try {
-            val audio = track.draftAudioName?.let { name ->
-                File(directory(photo.id), name).copyTo(File(workspace, "recording.m4a"))
-            } ?: PhotoContainer.extractAudio(image(photo), workspace, track.number)
-            return AudioSnapshot(audio, workspace, cache)
+            return AudioSnapshot(copyAudio(photo, track, workspace), workspace, cache)
         } catch (error: Exception) {
             cache.discard(workspace)
             throw error
         }
     }
+
+    private fun copyAudio(photo: LibraryPhoto, track: AudioTrack, workspace: File): File =
+        track.draftAudioName?.let { name ->
+            File(directory(photo.id), name).copyTo(File(workspace, "recording.m4a"))
+        } ?: PhotoContainer.extractAudio(image(photo), workspace, track.number)
 
     private suspend fun find(id: String) = dao.find(id) ?: throw ResourceIOException(R.string.photo_removed)
     private fun LibraryPhoto.findTrack(id: String) = tracks.firstOrNull { it.id == id }

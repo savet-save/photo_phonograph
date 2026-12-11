@@ -40,6 +40,7 @@ internal enum class PhotoFormat(val extension: String, val mime: String) {
 }
 
 internal object PhotoContainer {
+    const val DOCUMENT_MIME = "application/vnd.photophonograph.photo"
     private val containerSignature = "PHOTO-PHONOGRAPH".toByteArray(Charsets.US_ASCII)
     private const val SINGLE_TRACK_VERSION = 1
     private const val MULTI_TRACK_VERSION = 2

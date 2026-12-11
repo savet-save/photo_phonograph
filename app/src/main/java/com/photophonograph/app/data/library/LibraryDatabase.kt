@@ -46,8 +46,8 @@ internal data class LibraryPhoto(
     val standaloneCaption get() = storedCaption ?: PhotoCaption(legacyTranscript)
     val hasPendingTranscription get() = tracks.any { it.status == TranscriptStatus.PENDING }
 
-    fun exportName(context: Context) =
-        context.getString(R.string.phonograph_export_filename, name.substringBeforeLast('.', name), format.extension)
+    fun exportName(context: Context, extension: String = format.extension) =
+        context.getString(R.string.phonograph_export_filename, name.substringBeforeLast('.', name), extension)
 
     fun withTracks(tracks: List<AudioTrack>) = copy(
         storedTracks = tracks, storedCaption = null, legacyAudioId = null, legacyDraftAudioName = null,

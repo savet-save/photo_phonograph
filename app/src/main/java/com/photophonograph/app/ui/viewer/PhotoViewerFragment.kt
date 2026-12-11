@@ -448,7 +448,13 @@ class PhotoViewerFragment : Fragment() {
                 add(getString(R.string.retry_transcription) to {
                     chooseTrack(getString(R.string.select_retry_transcription_track), photo.tracks) { model.retryTranscription(photo.id, it.id) }
                 })
-                add(getString(R.string.export_phonograph_photo) to { host.exportChoices(photo) })
+                add(getString(R.string.export_phonograph_photo) to {
+                    host.exportChoices(photo) {
+                        chooseTrack(getString(R.string.select_video_track), photo.tracks) { track ->
+                            host.createVideoDocument(photo, track.id)
+                        }
+                    }
+                })
             }
             add(getString(R.string.nearby_share) to { host.shareNearby(listOf(photo.id)) })
             add(getString(R.string.remove_from_album) to { confirmRemoval(photo) })

@@ -34,6 +34,7 @@ import com.google.android.material.snackbar.Snackbar
 import com.photophonograph.app.PhotoApp
 import com.photophonograph.app.R
 import com.photophonograph.app.data.library.LibraryPhoto
+import com.photophonograph.app.data.photo.PhotoContainer
 import com.photophonograph.app.data.photo.PhotoFormat
 import com.photophonograph.app.ui.album.LibraryFragment
 import com.photophonograph.app.ui.common.applySystemInsets
@@ -45,6 +46,7 @@ import com.photophonograph.app.ui.viewer.PhotoViewerFragment
 import com.photophonograph.app.ui.nearby.NearbyShareFragment
 import java.io.File
 import java.io.IOException
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 class MainActivity : AppCompatActivity() {
@@ -56,6 +58,7 @@ class MainActivity : AppCompatActivity() {
     private var recordingPhoto: String? = null
     private var recordingOverwriteId: String? = null
     private var exportPhoto: String? = null
+    private var exportTrack: String? = null
     private var systemCapture: File? = null
     private val photoCache get() = (application as PhotoApp).cache
     private var photoViewerFullscreen = false
@@ -68,6 +71,8 @@ class MainActivity : AppCompatActivity() {
     }
     private val jpegDocument = registerForActivityResult(ActivityResultContracts.CreateDocument("image/jpeg"), ::saveDocument)
     private val pngDocument = registerForActivityResult(ActivityResultContracts.CreateDocument("image/png"), ::saveDocument)
+    private val videoDocument = registerForActivityResult(ActivityResultContracts.CreateDocument("video/mp4"), ::saveDocument)
+    private val phonographDocument = registerForActivityResult(ActivityResultContracts.CreateDocument(PhotoContainer.DOCUMENT_MIME), ::saveDocument)
     private val camera = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == RESULT_OK) {
             val data = result.data
@@ -120,13 +125,16 @@ class MainActivity : AppCompatActivity() {
         recordingPhoto = savedInstanceState?.getString("recordingPhoto")
         recordingOverwriteId = savedInstanceState?.getString("recordingOverwriteId")
         exportPhoto = savedInstanceState?.getString("exportPhoto")
+        exportTrack = savedInstanceState?.getString("exportTrack")
         systemCapture = savedInstanceState?.getString("systemCapture")?.let(photoCache::restoreSystemCapture)
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                launch { model.importState.collect { state ->
-                    progress.isVisible = state.loading
-                    if (state.staticCopyName != null && staticCopyDialog == null) confirmStaticCopy(state.staticCopyName)
-                } }
+                launch {
+                    combine(model.importState, model.videoExports, ::Pair).collect { (state, exports) ->
+                        progress.isVisible = state.loading || exports > 0
+                        if (state.staticCopyName != null && staticCopyDialog == null) confirmStaticCopy(state.staticCopyName)
+                    }
+                }
                 launch { model.events.collect { event ->
                     when (event) {
                         is EditorViewModel.Event.OpenPhotos -> showPhoto(event.ids.first(), event.ids)
@@ -143,6 +151,7 @@ class MainActivity : AppCompatActivity() {
         outState.putString("recordingPhoto", recordingPhoto)
         outState.putString("recordingOverwriteId", recordingOverwriteId)
         outState.putString("exportPhoto", exportPhoto)
+        outState.putString("exportTrack", exportTrack)
         outState.putString("systemCapture", systemCapture?.name)
         super.onSaveInstanceState(outState)
     }
@@ -193,7 +202,9 @@ class MainActivity : AppCompatActivity() {
         showActions(getString(R.string.add_photos), listOf(
             getString(R.string.pick_photos) to ::selectPhotos,
             getString(R.string.take_photo) to ::requestCamera,
-            getString(R.string.open_file) to { openDocument.launch(arrayOf("image/jpeg", "image/png")) },
+            getString(R.string.open_file) to {
+                openDocument.launch(arrayOf("image/jpeg", "image/png", PhotoContainer.DOCUMENT_MIME, "application/octet-stream"))
+            },
         ))
     }
 
@@ -214,7 +225,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    internal fun exportChoices(photo: LibraryPhoto) {
+    internal fun exportChoices(photo: LibraryPhoto, chooseVideoTrack: () -> Unit) {
         val options = buildList {
             if (Build.VERSION.SDK_INT >= 29) add(getString(R.string.save_to_gallery) to { model.export(photo.id, gallery = true) })
             add(getString(R.string.save_as_file) to {
@@ -224,15 +235,31 @@ class MainActivity : AppCompatActivity() {
                     PhotoFormat.PNG -> pngDocument.launch(photo.exportName(this@MainActivity))
                 }
             })
+            add(getString(R.string.export_as_video) to chooseVideoTrack)
+            add(getString(R.string.export_as_phonograph_file) to {
+                exportPhoto = photo.id
+                phonographDocument.launch(photo.exportName(this@MainActivity, "pph"))
+            })
             add(getString(R.string.share_phonograph_photo) to { model.share(photo.id) })
         }
         showActions(if (photo.hasPendingTranscription) getString(R.string.export_current_version) else getString(R.string.export_phonograph_photo), options)
     }
 
+    internal fun createVideoDocument(photo: LibraryPhoto, trackId: String) {
+        exportPhoto = photo.id
+        exportTrack = trackId
+        videoDocument.launch(photo.exportName(this, "mp4"))
+    }
+
     private fun saveDocument(uri: Uri?) {
         val id = exportPhoto
+        val trackId = exportTrack
         exportPhoto = null
-        if (uri != null && id != null) model.export(id, uri)
+        exportTrack = null
+        if (uri != null && id != null) {
+            if (trackId == null) model.export(id, uri)
+            else model.exportVideo(id, trackId, uri)
+        }
     }
 
     private fun requestCamera() {

@@ -13,13 +13,16 @@ import android.content.res.Configuration
 import android.database.sqlite.SQLiteDatabase
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.graphics.Rect
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
+import android.media.MediaExtractor
 import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
 import android.media.MediaMuxer
 import android.net.Uri
 import android.os.Build
@@ -651,6 +654,75 @@ class DeviceSmokeTest {
             SystemClock.sleep(50)
         } while (SystemClock.elapsedRealtime() < deadline)
         throw AssertionError("Caption toggle was unavailable")
+    }
+
+    @Test
+    fun exportsSelectedTrackAsVideoAndAllTracksAsPhonographFile() = runBlocking {
+        val app = instrumentation.targetContext.applicationContext as PhotoApp
+        val library = app.library
+        val store = PhotoStore(app)
+        val source = temp.newFile("export.png")
+        val bitmap = Bitmap.createBitmap(320, 240, Bitmap.Config.ARGB_8888)
+        Canvas(bitmap).apply {
+            drawColor(Color.RED)
+            clipRect(0, 120, 320, 240)
+            drawColor(Color.BLUE)
+        }
+        source.outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+        bitmap.recycle()
+        val recordings = (1..2).map { number ->
+            val audio = temp.newFile("export-track-$number.m4a")
+            app.assets.open(OnboardingPhoto.audioAsset(number)).use { input -> audio.outputStream().use { input.copyTo(it) } }
+            val caption = PhotoCaption("音轨 $number", bounds = CaptionBounds(0.1f, 0.65f, 0.8f, 0.25f))
+            TrackRecording(AudioTrack("track-$number", number, Audio.durationMs(audio), null, TranscriptStatus.EDITED, caption), audio)
+        }
+        val draft = (store.import(Uri.fromFile(source), temp.newFolder()) as PhotoStore.Import.Ready).draft
+        val photo = library.add(draft.copy(recordings = recordings))
+        try {
+            val saved = temp.newFile("export.pph")
+            library.export(photo.id, Uri.fromFile(saved), gallery = false)
+            val restored = (store.import(Uri.fromFile(saved), temp.newFolder()) as PhotoStore.Import.Ready).draft
+            assertArrayEquals(source.readBytes(), restored.image.readBytes())
+            assertEquals(recordings.map { it.track.caption }, restored.recordings.map { it.track.caption })
+            recordings.zip(restored.recordings).forEach { (expected, actual) ->
+                assertArrayEquals(expected.audio.readBytes(), actual.audio.readBytes())
+            }
+
+            val selected = recordings.last()
+            val video = temp.newFile("export.mp4")
+            library.exportVideo(photo.id, selected.track.id, Uri.fromFile(video))
+            val extractor = MediaExtractor()
+            try {
+                extractor.setDataSource(video.absolutePath)
+                val formats = (0 until extractor.trackCount).map(extractor::getTrackFormat)
+                assertEquals(setOf(MediaFormat.MIMETYPE_VIDEO_AVC, MediaFormat.MIMETYPE_AUDIO_AAC),
+                    formats.map { it.getString(MediaFormat.KEY_MIME) }.toSet())
+                formats.forEach { format ->
+                    assertEquals(selected.track.durationMs.toDouble(), format.getLong(MediaFormat.KEY_DURATION) / 1000.0, 100.0)
+                }
+            } finally {
+                extractor.release()
+            }
+            val reader = MediaMetadataRetriever()
+            try {
+                reader.setDataSource(video.absolutePath)
+                val frame = checkNotNull(reader.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC))
+                try {
+                    assertTrue(Color.red(frame.getPixel(20, 20)) > 150)
+                    assertTrue(Color.blue(frame.getPixel(20, 165)) > 150)
+                    assertTrue(Color.blue(frame.getPixel(260, 165)) < 100)
+                    assertTrue("Caption text is visible over its background", (160..177).any { y ->
+                        (45..100).any { x -> Color.green(frame.getPixel(x, y)) > 170 }
+                    })
+                } finally {
+                    frame.recycle()
+                }
+            } finally {
+                reader.release()
+            }
+        } finally {
+            library.delete(photo.id)
+        }
     }
 
     @Test

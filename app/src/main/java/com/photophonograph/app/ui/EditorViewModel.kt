@@ -70,6 +70,7 @@ internal class EditorViewModel(application: Application) : AndroidViewModel(appl
     private val preferences = app.getSharedPreferences("viewer", 0)
     private val eventChannel = Channel<Event>(Channel.BUFFERED)
     private val importing = MutableStateFlow(ImportState())
+    private val exportingVideos = MutableStateFlow(0)
     private val recording = MutableStateFlow<RecordingState?>(null)
     private val captions = MutableStateFlow(CaptionVisibility(
         photos = preferences.getBoolean("captions_visible", false),
@@ -97,6 +98,7 @@ internal class EditorViewModel(application: Application) : AndroidViewModel(appl
         _albumSort.value = sort
     }
     val importState = importing.asStateFlow()
+    val videoExports = exportingVideos.asStateFlow()
     val recordingState = recording.asStateFlow()
     val captionVisibility = captions.asStateFlow()
     val events = eventChannel.receiveAsFlow()
@@ -275,17 +277,33 @@ internal class EditorViewModel(application: Application) : AndroidViewModel(appl
         }
     }
 
-    fun export(id: String, uri: Uri? = null, gallery: Boolean = false) = action(app.getString(R.string.export_photo_failed)) {
-        try {
+    fun export(id: String, uri: Uri? = null, gallery: Boolean = false) =
+        saveExport(uri, if (gallery) R.string.saved_to_gallery else R.string.saved_phonograph_photo, R.string.export_photo_failed) {
             library.export(id, uri, gallery)
-            message(if (gallery) app.getString(R.string.saved_to_gallery) else app.getString(R.string.saved_phonograph_photo))
-        } catch (error: Exception) {
-            if (uri != null) withContext(NonCancellable + Dispatchers.IO) {
-                runCatching { DocumentsContract.deleteDocument(app.contentResolver, uri) }
-            }
-            throw error
         }
-    }
+
+    fun exportVideo(id: String, trackId: String, uri: Uri) =
+        saveExport(uri, R.string.saved_video, R.string.export_video_failed) {
+            exportingVideos.value++
+            try {
+                library.exportVideo(id, trackId, uri)
+            } finally {
+                exportingVideos.value--
+            }
+        }
+
+    private fun saveExport(uri: Uri?, saved: Int, failed: Int, write: suspend () -> Unit) =
+        action(app.getString(failed)) {
+            try {
+                write()
+                message(app.getString(saved))
+            } catch (error: Exception) {
+                if (uri != null) withContext(NonCancellable + Dispatchers.IO) {
+                    runCatching { DocumentsContract.deleteDocument(app.contentResolver, uri) }
+                }
+                throw error
+            }
+        }
 
     fun share(id: String) = action(app.getString(R.string.share_file_failed)) {
         val (file, mime) = library.share(id)

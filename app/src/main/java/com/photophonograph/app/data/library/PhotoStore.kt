@@ -47,19 +47,35 @@ internal class PhotoStore(private val context: Context) {
         data class NeedsStaticCopy(val directory: File, val image: File, val format: PhotoFormat, val name: String) : Import
     }
 
-    fun import(uri: Uri, workspace: File, filename: String? = null): Import {
+    fun import(uri: Uri, workspace: File, filename: String? = null, requireContainer: Boolean = false): Import {
         val directory = Files.createTempDirectory(workspace.toPath(), "draft-").toFile()
         try {
             val name = filename ?: displayName(uri) ?: newPhotoName(context)
+            val phonographFile = requireContainer || name.endsWith(".pph", ignoreCase = true)
             val source = File(directory, "source")
             val stream = context.contentResolver.openInputStream(uri) ?: throw ResourceIOException(R.string.read_selected_file_failed)
-            stream.use { input -> source.outputStream().buffered().use { input.copyTo(it) } }
+            stream.buffered().use { input ->
+                if (phonographFile) {
+                    try {
+                        PhotoFormat.checkHeader(input)
+                    } catch (error: ResourceIOException) {
+                        throw ResourceIOException(R.string.invalid_phonograph_file, error)
+                    }
+                }
+                source.outputStream().buffered().use { input.copyTo(it) }
+            }
             val opened = PhotoContainer.open(source, directory)
+            if (phonographFile && opened.payload == null) throw ResourceIOException(R.string.invalid_phonograph_file)
             if (opened.image != source) source.delete()
             if (!StaticPhoto.isStatic(opened.image, opened.format)) {
                 return Import.NeedsStaticCopy(directory, opened.image, opened.format, name)
             }
-            return Import.Ready(draftFrom(directory, opened, name))
+            val draft = draftFrom(directory, opened, name)
+            if (phonographFile && draft.recordings.isEmpty()) {
+                draft.preview.recycle()
+                throw ResourceIOException(R.string.invalid_phonograph_file)
+            }
+            return Import.Ready(draft)
         } catch (error: Exception) {
             directory.deleteRecursively()
             throw error

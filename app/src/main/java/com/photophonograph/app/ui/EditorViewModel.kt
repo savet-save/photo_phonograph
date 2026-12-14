@@ -132,12 +132,14 @@ internal class EditorViewModel(application: Application) : AndroidViewModel(appl
 
     private fun captionSelectionKey(photoId: String) = "hidden_caption_numbers_$photoId"
 
-    fun open(uri: Uri, captured: File? = null, capturedAt: Long? = null) =
-        importPhotos(listOf(uri), captured, capturedAt)
+    fun open(uri: Uri, captured: File? = null, capturedAt: Long? = null, requireContainer: Boolean = false) =
+        importPhotos(listOf(uri), captured, capturedAt, requireContainer)
 
     fun openSelected(uris: List<Uri>) = importPhotos(uris.distinct())
 
-    private fun importPhotos(uris: List<Uri>, captured: File? = null, capturedAt: Long? = null) {
+    private fun importPhotos(
+        uris: List<Uri>, captured: File? = null, capturedAt: Long? = null, requireContainer: Boolean = false,
+    ) {
         if (uris.isEmpty() || importing.value.loading || importing.value.staticCopyName != null) {
             captured?.let(app.cache::discard)
             return
@@ -150,7 +152,7 @@ internal class EditorViewModel(application: Application) : AndroidViewModel(appl
             try {
                 for (uri in uris) {
                     try {
-                        val photo = importPhoto(uri, capturedAt) ?: continue
+                        val photo = importPhoto(uri, capturedAt, requireContainer) ?: continue
                         if (imported.isEmpty()) firstWarning = photo.warning
                         imported += photo.id
                     } catch (cancelled: CancellationException) {
@@ -175,10 +177,11 @@ internal class EditorViewModel(application: Application) : AndroidViewModel(appl
         staticCopyDecision?.complete(convert)
     }
 
-    private suspend fun importPhoto(uri: Uri, capturedAt: Long?): LibraryPhoto? {
+    private suspend fun importPhoto(uri: Uri, capturedAt: Long?, requireContainer: Boolean): LibraryPhoto? {
         val workspace = app.cache.workspace("import-")
         try {
-            val draft = when (val result = withContext(Dispatchers.IO) { library.import(uri, workspace) }) {
+            val result = withContext(Dispatchers.IO) { library.import(uri, workspace, requireContainer = requireContainer) }
+            val draft = when (result) {
                 is PhotoStore.Import.Ready -> result.draft
                 is PhotoStore.Import.NeedsStaticCopy -> {
                     val decision = CompletableDeferred<Boolean>()

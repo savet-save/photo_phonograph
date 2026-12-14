@@ -2,6 +2,7 @@ package com.photophonograph.app.data.photo
 
 import com.photophonograph.app.R
 import com.photophonograph.app.utils.ResourceIOException
+import java.io.BufferedInputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
@@ -23,14 +24,22 @@ internal enum class PhotoFormat(val extension: String, val mime: String) {
     companion object {
         private val pngSignature = byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10)
 
-        fun read(file: File): PhotoFormat = file.inputStream().buffered().use { input ->
+        fun read(file: File): PhotoFormat = file.inputStream().buffered().use(::readHeader)
+
+        fun checkHeader(input: BufferedInputStream) {
+            input.mark(pngSignature.size)
+            readHeader(input)
+            input.reset()
+        }
+
+        private fun readHeader(input: InputStream): PhotoFormat {
             val header = ByteArray(pngSignature.size)
             try {
                 DataInputStream(input).readFully(header)
             } catch (_: java.io.EOFException) {
                 throw ResourceIOException(R.string.incomplete_photo)
             }
-            when {
+            return when {
                 header.contentEquals(pngSignature) -> PNG
                 header[0].toInt() == -1 && header[1].toInt() == -40 && header[2].toInt() == -1 -> JPEG
                 else -> throw ResourceIOException(R.string.photo_format_required)

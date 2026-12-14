@@ -657,6 +657,61 @@ class DeviceSmokeTest {
     }
 
     @Test
+    fun opensPhonographFromGenericViewIntentAndRejectsMissingArchive() = runBlocking {
+        val app = instrumentation.targetContext.applicationContext as PhotoApp
+        val source = temp.newFile("source.png")
+        Bitmap.createBitmap(64, 48, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.MAGENTA)
+            source.outputStream().use { assertTrue(compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            recycle()
+        }
+        val audio = temp.newFile("recording.m4a")
+        app.assets.open(OnboardingPhoto.audioAsset(1)).use { input -> audio.outputStream().use { input.copyTo(it) } }
+        val caption = PhotoCaption("从附件打开的字幕")
+        val track = AudioTrack("external-track", 1, Audio.durationMs(audio), null, TranscriptStatus.EDITED, caption)
+        val shared = app.cache.shareWorkspace()
+        val name = "external-${shared.name}.bin"
+        fun view(uri: Uri, mime: String) = Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime)
+            .setPackage(app.packageName).addCategory(Intent.CATEGORY_BROWSABLE)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        fun resolves(intent: Intent) = intent.resolveActivity(app.packageManager)?.packageName == app.packageName
+        fun uri(file: File) = FileProvider.getUriForFile(app, "${app.packageName}.files", file)
+
+        try {
+            val wechatProviders = listOf("com.tencent.mm.external.fileprovider", "com.tencent.mm.external.openfileprovider")
+            for (provider in wechatProviders) {
+                val opaque = Uri.parse("content://$provider/attachment/12345")
+                assertTrue(resolves(view(opaque, "application/octet-stream")))
+                assertTrue(resolves(view(opaque, "application/x-unknown-attachment")))
+                assertTrue(resolves(view(opaque, "*/*")))
+            }
+            assertFalse(resolves(view(Uri.parse("content://outside.provider/files/12345"), "application/pdf")))
+
+            val attachment = File(shared, name)
+            PhotoStore(app).stage(source, listOf(TrackRecording(track, audio)), attachment, photoTakenAt = null)
+            val external = view(uri(attachment), "application/octet-stream")
+            assertTrue(resolves(external))
+            ActivityScenario.launch<MainActivity>(external).use { screen ->
+                photoViewport(screen, name)
+                val imported = app.library.photos.first().single { it.name == name }
+                assertEquals(caption, imported.tracks.single().caption)
+                app.library.openAudio(imported.id, imported.tracks.single().id).use {
+                    assertArrayEquals(audio.readBytes(), it.file.readBytes())
+                }
+            }
+
+            val invalid = source.copyTo(File(shared, "missing-${shared.name}.bin"))
+            ActivityScenario.launch<MainActivity>(view(uri(invalid), "application/octet-stream")).use { screen ->
+                untilDisplayed(screen, app.getString(R.string.invalid_phonograph_file))
+            }
+            assertFalse(app.library.photos.first().any { it.name == invalid.name })
+        } finally {
+            app.library.photos.first().filter { it.name == name }.forEach { app.library.delete(it.id) }
+            app.cache.discard(shared)
+        }
+    }
+
+    @Test
     fun exportsAndSharesSelectedTrackAsVideoAndAllTracksAsPhonographFile() = runBlocking {
         val app = instrumentation.targetContext.applicationContext as PhotoApp
         val library = app.library

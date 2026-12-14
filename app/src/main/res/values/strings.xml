@@ -129,6 +129,7 @@
     <string name="invalid_description_length">描述区长度无效</string>
     <string name="invalid_jpeg_marker">JPG 标记无效</string>
     <string name="invalid_jpeg_marker_length">JPG 标记长度无效</string>
+    <string name="invalid_phonograph_file">无法打开留声文件，请确认文件完整且格式受支持</string>
     <string name="invalid_png_chunk_length">PNG 数据块长度无效</string>
     <string name="invalid_png_end_marker">PNG 结束标记无效</string>
     <string name="invalid_received_photo_size">收到的照片大小无效</string>

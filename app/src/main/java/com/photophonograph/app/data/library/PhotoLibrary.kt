@@ -44,7 +44,8 @@ internal class PhotoLibrary(private val context: Context, private val dao: Libra
     private val videoExportLock = Mutex()
     val photos = dao.observePhotos()
 
-    fun import(uri: Uri, workspace: File, filename: String? = null) = store.import(uri, workspace, filename)
+    fun import(uri: Uri, workspace: File, filename: String? = null, requireContainer: Boolean = false) =
+        store.import(uri, workspace, filename, requireContainer)
 
     suspend fun prepareNearbyShare(id: String, workspace: File): File {
         val (photo, output) = prepareExport(id, workspace, allowStatic = true)

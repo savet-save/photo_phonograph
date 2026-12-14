@@ -347,7 +347,12 @@ class MainActivity : AppCompatActivity() {
             }
             else -> null
         }
-        if (uri?.scheme == "content") model.open(uri)
+        if (uri?.scheme == "content") {
+            val mime = intent.type
+            val requireContainer = mime == PhotoContainer.DOCUMENT_MIME ||
+                (intent.action == Intent.ACTION_VIEW && mime != null && mime != "*/*" && !mime.startsWith("image/"))
+            model.open(uri, requireContainer = requireContainer)
+        }
     }
 
     private fun confirmStaticCopy(name: String) {

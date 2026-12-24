@@ -708,6 +708,34 @@ class DeviceSmokeTest {
     }
 
     @Test
+    fun openingAnUpdateFromTheLauncherOrFileManagerShowsTheAlbum() {
+        val app = instrumentation.targetContext.applicationContext as PhotoApp
+        val shared = app.cache.shareWorkspace()
+        try {
+            val archive = File(shared, "opaque-update.bin").apply { writeText("update") }
+            val uri = FileProvider.getUriForFile(app, "${app.packageName}.files", archive, "update.apk")
+            val launch = checkNotNull(app.packageManager.getLaunchIntentForPackage(app.packageName))
+            val attachment = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/octet-stream")
+                .setPackage(app.packageName).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            for (intent in listOf(launch, attachment)) {
+                ActivityScenario.launch<MainActivity>(intent).use { screen ->
+                    untilDisplayed(screen, app.getString(R.string.my_album))
+                    val deadline = SystemClock.elapsedRealtime() + 1_200
+                    do {
+                        screen.onActivity { activity ->
+                            assertNull(activity.window.decorView.findText(app.getString(R.string.open_photo_failed)))
+                            assertNull(activity.window.decorView.findText(app.getString(R.string.invalid_phonograph_file)))
+                        }
+                        SystemClock.sleep(50)
+                    } while (SystemClock.elapsedRealtime() < deadline)
+                }
+            }
+        } finally {
+            app.cache.discard(shared)
+        }
+    }
+
+    @Test
     fun opensPhonographFromGenericViewIntentAndReusesIdenticalOriginal() = runBlocking {
         val app = instrumentation.targetContext.applicationContext as PhotoApp
         val source = temp.newFile("source.png")

@@ -24,6 +24,7 @@ import android.widget.PopupMenu
 import android.widget.TextView
 import androidx.activity.addCallback
 import androidx.core.app.SharedElementCallback
+import androidx.core.graphics.ColorUtils
 import androidx.core.view.GravityCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.isVisible
@@ -49,6 +50,7 @@ import com.photophonograph.app.ui.AlbumSort
 import com.photophonograph.app.ui.MainActivity
 import com.photophonograph.app.ui.viewer.PhotoViewerFragment
 import com.photophonograph.app.ui.common.PhotoDiff
+import com.photophonograph.app.ui.common.accentColor
 import com.photophonograph.app.ui.common.accentContainer
 import com.photophonograph.app.ui.common.audioSummary
 import com.photophonograph.app.ui.common.dp
@@ -277,6 +279,8 @@ private class AlbumView(context: Context) : DrawerLayout(context) {
     val add = addControl(R.drawable.ic_add, R.string.add_photos).apply { id = R.id.album_add_photo }
     val camera = addControl(R.drawable.ic_camera, R.string.take_photo).apply { id = R.id.album_take_photo }
     val addControls = LinearLayout(context).apply {
+        clipChildren = false
+        clipToPadding = false
         val buttonSize = context.dp(56)
         addView(camera, LinearLayout.LayoutParams(buttonSize, buttonSize))
         addView(add, LinearLayout.LayoutParams(buttonSize, buttonSize).apply { marginStart = context.dp(10) })
@@ -311,7 +315,7 @@ private class AlbumView(context: Context) : DrawerLayout(context) {
             addView(sort, LinearLayout.LayoutParams(-2, -2))
         }
         album.addView(toolbar, LinearLayout.LayoutParams(-1, -2))
-        val content = FrameLayout(context)
+        val content = FrameLayout(context).apply { clipChildren = false }
         content.addView(gallery, FrameLayout.LayoutParams(-1, -1))
         content.addView(empty, FrameLayout.LayoutParams(-1, -1))
         content.addView(addControls, FrameLayout.LayoutParams(-2, -2, Gravity.END or Gravity.BOTTOM).apply {
@@ -329,9 +333,12 @@ private class AlbumView(context: Context) : DrawerLayout(context) {
         setImageResource(icon)
         contentDescription = context.getString(description)
         imageTintList = ColorStateList.valueOf(inkColor)
-        backgroundTintList = ColorStateList.valueOf(accentContainer)
+        backgroundTintList = ColorStateList.valueOf(ColorUtils.blendARGB(accentContainer, accentColor, 0.1f))
         size = FloatingActionButton.SIZE_NORMAL
         shapeAppearanceModel = shapeAppearanceModel.withCornerSize(context.dp(16).toFloat())
+        stateListAnimator = null
+        elevation = context.dp(1).toFloat()
+        translationZ = 0f
     }
 }
 

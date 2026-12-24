@@ -16,6 +16,12 @@ class CameraZoomTest {
     }
 
     @Test
+    fun offersTheSeparateUltraWideLensOnlyWhenNativeZoomCannotZoomOut() {
+        assertEquals(listOf(0.55f, 1f, 2f), cameraZoomPresets(1f, 8f, ultraWide = 0.55f))
+        assertEquals(listOf(0.6f, 1f, 2f), cameraZoomPresets(0.6f, 8f, ultraWide = 0.55f))
+    }
+
+    @Test
     fun reservesPresetHighlightForMatchingRatios() {
         val presets = cameraZoomPresets(0.6f, 8f)
         assertEquals(0.6f, selectedCameraZoomPreset(presets, 0.6f))

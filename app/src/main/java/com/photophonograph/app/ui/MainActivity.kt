@@ -4,12 +4,14 @@ import android.Manifest
 import android.app.Dialog
 import android.content.ActivityNotFoundException
 import android.content.ClipData
+import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.view.View
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
@@ -47,8 +49,10 @@ import com.photophonograph.app.ui.viewer.PhotoViewerFragment
 import com.photophonograph.app.ui.nearby.NearbyShareFragment
 import java.io.File
 import java.io.IOException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : AppCompatActivity() {
     private val model: EditorViewModel by viewModels()
@@ -346,10 +350,15 @@ class MainActivity : AppCompatActivity() {
             }
             else -> null
         }
-        if (uri?.scheme == "content") {
-            val mime = intent.type
-            val requireContainer = mime == PhotoContainer.DOCUMENT_MIME ||
-                (intent.action == Intent.ACTION_VIEW && mime != null && mime != "*/*" && !mime.startsWith("image/"))
+        if (uri?.scheme != ContentResolver.SCHEME_CONTENT) return
+        val mime = intent.type
+        if (mime == APK_MIME) return
+        val viewing = intent.action == Intent.ACTION_VIEW
+        val requireContainer = mime == PhotoContainer.DOCUMENT_MIME ||
+            (viewing && mime != null && mime != "*/*" && !mime.startsWith("image/"))
+        lifecycleScope.launch {
+            // Some file managers hand off an update APK as a generic VIEW attachment.
+            if (viewing && withContext(Dispatchers.IO) { contentResolver.isPackageArchive(uri) }) return@launch
             model.open(uri, requireContainer = requireContainer)
         }
     }
@@ -402,6 +411,18 @@ class MainActivity : AppCompatActivity() {
         if (isFinishing) systemCapture?.let(photoCache::discard)
         super.onDestroy()
     }
+}
+
+private const val APK_MIME = "application/vnd.android.package-archive"
+
+private fun ContentResolver.isPackageArchive(uri: Uri): Boolean {
+    if (uri.lastPathSegment?.endsWith(".apk", ignoreCase = true) == true) return true
+    if (runCatching { getType(uri) }.getOrNull() == APK_MIME) return true
+    val name = runCatching {
+        query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { if (it.moveToFirst()) it.getString(0) else null }
+    }.getOrNull()
+    return name?.endsWith(".apk", ignoreCase = true) == true
 }
 
 private object PhotoFragmentFactory : FragmentFactory() {

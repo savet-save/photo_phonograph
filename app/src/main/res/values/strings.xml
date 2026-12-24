@@ -48,6 +48,9 @@
     <string name="camera_preview">相机预览</string>
     <string name="camera_storage_full">存储空间不足，无法拍照</string>
     <string name="camera_unavailable">本设备无法打开相机</string>
+    <string name="camera_zoom_current">当前缩放 %1$s 倍</string>
+    <string name="camera_zoom_ratio">%1$s×</string>
+    <string name="camera_zoom_to">缩放至 %1$s 倍</string>
     <string name="cancel">取消</string>
     <string name="cannot_read_recording">录音无法读取</string>
     <string name="caption_gesture_help">拖动字幕或边缘</string>

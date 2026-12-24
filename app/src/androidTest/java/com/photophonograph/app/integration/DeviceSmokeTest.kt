@@ -76,6 +76,7 @@ import com.photophonograph.app.ui.EditorViewModel
 import com.photophonograph.app.ui.MainActivity
 import com.photophonograph.app.ui.album.LibraryFragment
 import com.photophonograph.app.ui.camera.CameraActivity
+import com.photophonograph.app.ui.camera.setCameraPreviewGestures
 import com.photophonograph.app.ui.common.dp
 import com.photophonograph.app.ui.common.viewerColor
 import com.photophonograph.app.ui.info.AboutFragment
@@ -149,6 +150,51 @@ class DeviceSmokeTest {
                     assertEquals(destination, factory.instantiate(activity.classLoader, savedName).javaClass)
                 }
             }
+        }
+    }
+
+    @Test
+    fun cameraPinchZoomsBothWaysAndKeepsSingleTapFocus() {
+        instrumentation.runOnMainSync {
+            val context = instrumentation.targetContext
+            val preview = View(context)
+            val focusPoints = mutableListOf<Pair<Float, Float>>()
+            val scaleFactors = mutableListOf<Float>()
+            preview.setCameraPreviewGestures(
+                focus = { x, y -> focusPoints += x to y },
+                zoom = { factor -> scaleFactors += factor },
+            )
+            val center = context.dp(220).toFloat()
+            val y = context.dp(160).toFloat()
+
+            fun touch(down: Long, action: Int, vararg x: Float) = sendTouch(down, action, y, *x) {
+                assertTrue(preview.dispatchTouchEvent(it))
+            }
+            fun tap(at: Float) {
+                val down = SystemClock.uptimeMillis()
+                touch(down, MotionEvent.ACTION_DOWN, at)
+                touch(down, MotionEvent.ACTION_UP, at)
+            }
+
+            tap(center)
+            val down = SystemClock.uptimeMillis()
+            val initialSpan = context.dp(45)
+            touch(down, MotionEvent.ACTION_DOWN, center - initialSpan)
+            touch(down, MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                center - initialSpan, center + initialSpan)
+            for (halfSpanDp in listOf(120, 180, 125)) {
+                val halfSpan = context.dp(halfSpanDp)
+                touch(down, MotionEvent.ACTION_MOVE, center - halfSpan, center + halfSpan)
+            }
+            val finalSpan = context.dp(125)
+            touch(down, MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                center - finalSpan, center + finalSpan)
+            touch(down, MotionEvent.ACTION_UP, center - finalSpan)
+            tap(center + initialSpan)
+
+            assertTrue(scaleFactors.any { it > 1f })
+            assertTrue(scaleFactors.any { it < 1f })
+            assertEquals(listOf(center to y, center + initialSpan to y), focusPoints)
         }
     }
 
@@ -1767,7 +1813,9 @@ class DeviceSmokeTest {
         sendTouch(down, MotionEvent.ACTION_UP, y, center + area.width() * to)
     }
 
-    private fun sendTouch(down: Long, action: Int, y: Float, vararg x: Float) {
+    private fun sendTouch(
+        down: Long, action: Int, y: Float, vararg x: Float, dispatch: (MotionEvent) -> Unit = instrumentation::sendPointerSync,
+    ) {
         val pointers = Array(x.size) { index -> MotionEvent.PointerProperties().apply {
             id = index
             toolType = MotionEvent.TOOL_TYPE_FINGER
@@ -1781,7 +1829,7 @@ class DeviceSmokeTest {
         val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x.size, pointers, coordinates,
             0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
         try {
-            instrumentation.sendPointerSync(event)
+            dispatch(event)
         } finally {
             event.recycle()
         }

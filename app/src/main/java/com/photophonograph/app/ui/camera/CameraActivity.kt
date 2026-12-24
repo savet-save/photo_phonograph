@@ -6,13 +6,12 @@ import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.os.Bundle
-import android.view.GestureDetector
 import android.view.Gravity
-import android.view.MotionEvent
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
@@ -30,7 +29,10 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.core.view.children
 import androidx.core.view.isVisible
+import androidx.lifecycle.lifecycleScope
+import com.google.android.material.button.MaterialButton
 import com.photophonograph.app.PhotoApp
 import com.photophonograph.app.R
 import com.photophonograph.app.ui.common.accentColor
@@ -40,7 +42,12 @@ import com.photophonograph.app.ui.common.iconButton
 import com.photophonograph.app.ui.common.label
 import com.photophonograph.app.ui.common.rounded
 import java.io.IOException
+import java.text.NumberFormat
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 class CameraActivity : ComponentActivity() {
     private enum class FlashMode(val mode: Int, val icon: Int, val description: Int) {
@@ -97,8 +104,24 @@ class CameraActivity : ComponentActivity() {
             rightMargin = dp(16)
             topMargin = dp(16)
         })
+        val zoomControls = LinearLayout(this).apply {
+            isVisible = false
+            background = rounded(0xB3000000.toInt(), 24)
+        }
+        val zoomReadout = label("", 14f, Color.WHITE, bold = true).apply {
+            isVisible = false
+            gravity = Gravity.CENTER
+            background = rounded(0xB3000000.toInt(), 16)
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+        }
+        val zoomPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            addView(zoomReadout, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = dp(8) })
+            addView(zoomControls, LinearLayout.LayoutParams(-2, -2))
+        }
         val take = cameraButton(R.drawable.ic_camera_shutter, R.string.capture, accentColor) {
-            capturePhoto(preview, it, flash, status)
+            capturePhoto(preview, it, flash, status, zoomControls)
         }.apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
             setPadding(dp(12), dp(12), dp(12), dp(12))
@@ -106,6 +129,9 @@ class CameraActivity : ComponentActivity() {
         }
         controls.addView(take, FrameLayout.LayoutParams(dp(72), dp(72), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
             bottomMargin = dp(20)
+        })
+        controls.addView(zoomPanel, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+            bottomMargin = dp(104)
         })
 
         ViewCompat.setOnApplyWindowInsetsListener(controls) { view, insets ->
@@ -115,7 +141,20 @@ class CameraActivity : ComponentActivity() {
         }
         setContentView(content)
         hideSystemBars()
-        setupTapToFocus(preview, focusRing, take)
+        preview.setCameraPreviewGestures(
+            focus = { x, y -> if (take.isEnabled) focusAt(preview, focusRing, x, y) },
+            zoom = { factor -> if (take.isEnabled) changeZoom { it * factor } },
+        )
+        var zoomToRestore = savedInstanceState?.getFloat("zoomRatio", Float.NaN)?.takeIf { it.isFinite() }
+        if (zoomToRestore != null) {
+            preview.previewStreamState.observe(this) { state ->
+                val ratio = zoomToRestore ?: return@observe
+                if (state == PreviewView.StreamState.STREAMING) {
+                    changeZoom { ratio }
+                    zoomToRestore = null
+                }
+            }
+        }
 
         val executor = ContextCompat.getMainExecutor(this)
         val provider = ProcessCameraProvider.getInstance(this)
@@ -137,6 +176,7 @@ class CameraActivity : ComponentActivity() {
                 if (flash.isVisible) photo.flashMode = flashMode.mode
                 status.isVisible = false
                 take.isEnabled = true
+                setupZoomControls(camera, zoomControls, zoomReadout, take)
             } catch (error: Exception) {
                 android.util.Log.e("PhotoPhonograph", "Camera initialization failed", error)
                 status.setText(R.string.camera_unavailable)
@@ -151,6 +191,7 @@ class CameraActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString("flashMode", flashMode.name)
+        boundCamera?.cameraInfo?.zoomState?.value?.let { outState.putFloat("zoomRatio", it.zoomRatio) }
         super.onSaveInstanceState(outState)
     }
 
@@ -182,17 +223,71 @@ class CameraActivity : ComponentActivity() {
         button.imageTintList = ColorStateList.valueOf(if (flashMode == FlashMode.OFF) Color.WHITE else accentContainer)
     }
 
-    @android.annotation.SuppressLint("ClickableViewAccessibility")
-    private fun setupTapToFocus(preview: PreviewView, ring: View, take: ImageButton) {
-        val gesture = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
-            override fun onDown(event: MotionEvent) = true
-
-            override fun onSingleTapUp(event: MotionEvent): Boolean {
-                if (take.isEnabled) focusAt(preview, ring, event.x, event.y)
-                return true
+    private fun setupZoomControls(camera: Camera, controls: LinearLayout, readout: TextView, take: ImageButton) {
+        val numberFormat = NumberFormat.getNumberInstance(resources.configuration.locales[0]).apply {
+            maximumFractionDigits = 2
+        }
+        var buttons = emptyMap<Float, MaterialButton>()
+        var previousRatio: Float? = null
+        var hideReadout: Job? = null
+        camera.cameraInfo.zoomState.observe(this) { state ->
+            val ratios = cameraZoomPresets(state.minZoomRatio, state.maxZoomRatio)
+            if (buttons.keys.toList() != ratios) {
+                controls.removeAllViews()
+                buttons = ratios.associateWith { ratio ->
+                    zoomButton(numberFormat.format(ratio.toDouble())) {
+                        if (take.isEnabled) changeZoom { ratio }
+                    }.also {
+                        it.isEnabled = take.isEnabled
+                        controls.addView(it)
+                    }
+                }
+                controls.isVisible = ratios.isNotEmpty()
             }
-        })
-        preview.setOnTouchListener { _, event -> gesture.onTouchEvent(event) }
+            val selected = selectedCameraZoomPreset(ratios, state.zoomRatio)
+            buttons.forEach { (ratio, button) -> button.isSelected = ratio == selected }
+            if (previousRatio != null && state.zoomRatio != previousRatio) {
+                val formattedRatio = numberFormat.format(state.zoomRatio.toDouble())
+                val text = getString(R.string.camera_zoom_ratio, formattedRatio)
+                if (readout.text != text) {
+                    readout.text = text
+                    readout.contentDescription = getString(R.string.camera_zoom_current, formattedRatio)
+                }
+                readout.isVisible = true
+                hideReadout?.cancel()
+                hideReadout = lifecycleScope.launch {
+                    delay(3_000)
+                    readout.isVisible = false
+                }
+            }
+            previousRatio = state.zoomRatio
+        }
+    }
+
+    private fun zoomButton(formattedRatio: String, click: () -> Unit) = MaterialButton(this).apply {
+        text = getString(R.string.camera_zoom_ratio, formattedRatio)
+        contentDescription = getString(R.string.camera_zoom_to, formattedRatio)
+        isAllCaps = false
+        minWidth = dp(48)
+        minimumWidth = dp(48)
+        minHeight = dp(48)
+        minimumHeight = dp(48)
+        insetTop = 0
+        insetBottom = 0
+        cornerRadius = dp(24)
+        setPadding(dp(8), 0, dp(8), 0)
+        val states = arrayOf(intArrayOf(android.R.attr.state_selected), intArrayOf())
+        backgroundTintList = ColorStateList(states, intArrayOf(accentContainer, Color.TRANSPARENT))
+        setTextColor(ColorStateList(states, intArrayOf(accentColor, Color.WHITE)))
+        rippleColor = ColorStateList.valueOf(0x33FFFFFF)
+        setOnClickListener { click() }
+    }
+
+    private fun changeZoom(transform: (Float) -> Float) {
+        val camera = boundCamera ?: return
+        val state = camera.cameraInfo.zoomState.value ?: return
+        val target = transform(state.zoomRatio).coerceIn(state.minZoomRatio, state.maxZoomRatio)
+        if (target.isFinite() && target != state.zoomRatio) camera.cameraControl.setZoomRatio(target)
     }
 
     private fun focusAt(preview: PreviewView, ring: View, x: Float, y: Float) {
@@ -226,7 +321,9 @@ class CameraActivity : ComponentActivity() {
         setStroke(dp(2), color)
     }
 
-    private fun capturePhoto(preview: PreviewView, button: ImageButton, flash: ImageButton, status: TextView) {
+    private fun capturePhoto(
+        preview: PreviewView, button: ImageButton, flash: ImageButton, status: TextView, zoomControls: LinearLayout,
+    ) {
         val imageCapture = capture ?: return
         val cache = (application as PhotoApp).cache
         val file = try {
@@ -236,8 +333,12 @@ class CameraActivity : ComponentActivity() {
             status.isVisible = true
             return
         }
-        button.isEnabled = false
-        flash.isEnabled = false
+        fun setControlsEnabled(enabled: Boolean) {
+            button.isEnabled = enabled
+            flash.isEnabled = enabled
+            zoomControls.children.forEach { it.isEnabled = enabled }
+        }
+        setControlsEnabled(false)
         status.setText(R.string.capturing)
         status.isVisible = true
         preview.display?.let { imageCapture.targetRotation = it.rotation }
@@ -257,8 +358,7 @@ class CameraActivity : ComponentActivity() {
                 override fun onError(error: ImageCaptureException) {
                     cache.discard(file)
                     status.setText(R.string.capture_failed)
-                    button.isEnabled = true
-                    flash.isEnabled = true
+                    setControlsEnabled(true)
                 }
             })
     }
@@ -268,3 +368,12 @@ class CameraActivity : ComponentActivity() {
         internal const val PHOTO_TAKEN_AT = "photo_taken_at"
     }
 }
+
+internal fun cameraZoomPresets(minimum: Float, maximum: Float): List<Float> = buildList {
+    if (minimum < 1f) add(minimum)
+    if (1f in minimum..maximum) add(1f)
+    if (2f in minimum..maximum) add(2f)
+}
+
+internal fun selectedCameraZoomPreset(presets: List<Float>, currentRatio: Float): Float? =
+    presets.minByOrNull { abs(it - currentRatio) }?.takeIf { abs(it - currentRatio) < 0.005f }

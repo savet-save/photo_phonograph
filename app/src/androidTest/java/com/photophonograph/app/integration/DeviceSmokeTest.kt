@@ -41,10 +41,12 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.content.FileProvider
 import androidx.core.graphics.Insets
+import androidx.core.view.GravityCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.drawerlayout.widget.DrawerLayout
 import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -1582,6 +1584,30 @@ class DeviceSmokeTest {
         } finally {
             instrumentation.removeMonitor(monitor)
             cameraRequests.close()
+        }
+    }
+
+    @Test
+    fun systemBackReturnsToAlbumAfterEachDrawerDestination() {
+        val app = instrumentation.targetContext
+        ActivityScenario.launch<MainActivity>(Intent(app, MainActivity::class.java)).use { screen ->
+            for (destination in listOf(R.id.settingsFragment, R.id.aboutFragment)) {
+                untilDisplayed(screen, "我的相册")
+                screen.onActivity { activity ->
+                    activity.findViewById<DrawerLayout>(R.id.album_drawer).openDrawer(GravityCompat.START, false)
+                }
+                instrumentation.waitForIdleSync()
+                screen.onActivity { activity ->
+                    val drawer = activity.findViewById<DrawerLayout>(R.id.album_drawer)
+                    assertTrue(drawer.isDrawerOpen(GravityCompat.START))
+                    assertTrue(drawer.findViewById<View>(destination).performClick())
+                    assertFalse("Drawer still visible as navigation starts", drawer.isDrawerVisible(GravityCompat.START))
+                }
+                untilHidden(screen, "我的相册")
+                untilDisplayed(screen, if (destination == R.id.settingsFragment) "播放" else "离线转写模型")
+                instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+                untilDisplayed(screen, "我的相册")
+            }
         }
     }
 

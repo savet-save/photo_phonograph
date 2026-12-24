@@ -212,7 +212,8 @@ class LibraryFragment : Fragment() {
         album.navigation.setNavigationItemSelectedListener { item ->
             val nav = findNavController()
             if (nav.currentDestination?.id != R.id.libraryFragment) return@setNavigationItemSelectedListener false
-            album.closeDrawer(GravityCompat.START)
+            // Release the drawer's system back callback before navigation detaches the album.
+            album.closeDrawer(GravityCompat.START, false)
             nav.navigate(item.itemId, null, navOptions {
                 anim {
                     enter = R.animator.album_page_fade_in

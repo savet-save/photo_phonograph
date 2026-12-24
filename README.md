@@ -21,7 +21,7 @@
 
 普通话转写使用 csukuangfj 发布的 `sherpa-onnx-streaming-zipformer-small-ctc-zh-int8-2025-04-01`。该版本为中文 Zipformer Small CTC 的 INT8 ONNX 导出，模型发布卡标明采用 Apache License 2.0，原始 PyTorch 权重来自 Icefall。 [固定版本的模型与测试语音](https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-small-ctc-zh-int8-2025-04-01/tree/763e4e5169ede1a08c65ee03b20ee6adb797ad0a) · [Icefall 原始权重](https://huggingface.co/csukuangfj/icefall-streaming-zipformer-small-ctc-zh-2025-04-01)
 
-录完后，应用根据相邻的长度单位或尺寸判断是否识别到尺寸描述。出现同音的「长期时」时，应用用 RBT3 INT8 对两个候选进行上下文打分，分差足够时才改写。在「设置 → 语音转写」可选择「长70」或「长七十」的写法，默认使用阿拉伯数字，适用于新转写或重新转写。RBT3 权重约 39 MB，存放在本地 `:rbt3` 模块，与语音识别共用 ONNX Runtime。 [RBT3 本地模块](rbt3/README.md)
+录完后，应用根据相邻的长度单位或尺寸判断是否识别到尺寸描述。出现同音的「长期时」时，应用用 RBT3 INT8 对两个候选进行上下文打分，分差足够时才改写。在「设置 → 语音转写」可选择「长70」或「长七十」的写法，默认使用阿拉伯数字，适用于新转写或重新转录。RBT3 权重约 39 MB，存放在本地 `:rbt3` 模块，与语音识别共用 ONNX Runtime。 [RBT3 本地模块](rbt3/README.md)
 
 构建按固定修订及 SHA-256 校验下载的 Zipformer 文件。RBT3 模型与词表直接从仓库打包。APK 随附模型来源声明和 Apache License 2.0 全文，可在应用的「关于」页离线查看。运行库的许可证和第三方声明随本地模块打包。 [Zipformer 来源声明](app/src/main/assets/licenses/zipformer-small-ctc-zh-int8.txt) · [Apache License 2.0 全文](sherpa-onnx/src/main/assets/licenses/sherpa-onnx.txt) · [运行库许可](sherpa-onnx/README.md)
 

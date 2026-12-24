@@ -1,6 +1,7 @@
 package com.photophonograph.app.ui.viewer
 
 import android.content.Context
+import android.content.DialogInterface
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Color
@@ -424,13 +425,16 @@ class PhotoViewerFragment : Fragment() {
     }
 
     private fun showPhotoActions(photo: LibraryPhoto, host: MainActivity) {
+        val captionTracks = photo.tracks.filter { it.caption.text.isNotBlank() }
         val actions = buildList {
             add(getString(R.string.file_details) to { showFileDetails(photo.id) })
-            add(getString(R.string.edit_captions) to {
-                if (photo.hasAudio) {
-                    requireContext().chooseTrack(getString(R.string.select_edit_caption_track), photo.tracks) { editCaption(photo, it) }
-                } else editCaption(photo, null)
-            })
+            if (captionTracks.isNotEmpty() || photo.hasCaption(null)) {
+                add(getString(R.string.edit_captions) to {
+                    if (photo.hasAudio) {
+                        requireContext().chooseTrack(getString(R.string.select_edit_caption_track), captionTracks) { editCaption(photo, it) }
+                    } else editCaption(photo, null)
+                })
+            }
             if (photo.hasAudio) {
                 add(getString(R.string.retry_transcription) to {
                     requireContext().chooseTrack(getString(R.string.select_retry_transcription_track), photo.tracks) {
@@ -440,6 +444,13 @@ class PhotoViewerFragment : Fragment() {
                 add(getString(R.string.export_phonograph_photo) to { host.exportChoices(photo) })
             }
             add(getString(R.string.share_options) to { host.shareChoices(listOf(photo)) })
+            if (photo.hasAudio) {
+                add(getString(R.string.delete_recording_and_captions) to {
+                    requireContext().chooseTrack(getString(R.string.select_delete_recording_track), photo.tracks) {
+                        confirmRecordingDeletion(photo.id, it)
+                    }
+                })
+            }
             add(getString(R.string.remove_from_album) to { confirmRemoval(photo) })
         }
         requireContext().showActions(getString(R.string.photo_actions), actions)
@@ -520,7 +531,7 @@ class PhotoViewerFragment : Fragment() {
         }
         val initialText = input.text.toString()
         val initialTitle = title.text.toString()
-        MaterialAlertDialogBuilder(context)
+        val dialog = MaterialAlertDialogBuilder(context)
             .setTitle(getString(R.string.edit_captions))
             .setView(padded)
             .setNegativeButton(getString(R.string.cancel), null)
@@ -529,6 +540,35 @@ class PhotoViewerFragment : Fragment() {
                 val editedTitle = title.text.toString().takeUnless { it == initialTitle }?.trim() ?: caption.title
                 model.editTranscript(photo.id, track?.id, editedText, editedTitle)
             }
+            .apply { if (track != null) setNeutralButton(R.string.retry_transcription, null) }
+            .show()
+        if (track != null) {
+            fun retranscribe() {
+                dialog.dismiss()
+                model.retryTranscription(photo.id, track.id)
+            }
+            dialog.getButton(DialogInterface.BUTTON_NEUTRAL).setOnClickListener {
+                if (input.text.toString() == initialText && title.text.toString() == initialTitle) {
+                    retranscribe()
+                } else {
+                    MaterialAlertDialogBuilder(context)
+                        .setTitle(R.string.retry_transcription)
+                        .setMessage(R.string.retry_transcription_discard_edits)
+                        .setNegativeButton(R.string.cancel, null)
+                        .setPositiveButton(R.string.retry_transcription) { _, _ -> retranscribe() }
+                        .show()
+                }
+            }
+        }
+    }
+
+    private fun confirmRecordingDeletion(photoId: String, track: AudioTrack) {
+        val context = requireContext()
+        MaterialAlertDialogBuilder(context)
+            .setTitle(R.string.delete_recording_confirmation)
+            .setMessage(getString(R.string.delete_recording_explanation, track.displayName(context)))
+            .setNegativeButton(R.string.cancel, null)
+            .setPositiveButton(R.string.delete) { _, _ -> model.deleteRecording(photoId, track.id) }
             .show()
     }
 

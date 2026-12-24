@@ -261,6 +261,12 @@ internal class EditorViewModel(application: Application) : AndroidViewModel(appl
         library.retryTranscription(id, trackId)
     }
 
+    fun deleteRecording(id: String, trackId: String) = action(app.getString(R.string.delete_recording_failed)) {
+        val number = library.deleteRecording(id, trackId)
+        val hidden = hiddenCaptionNumbers(id)
+        if (number in hidden) saveCaptionSelection(id, hidden - number)
+    }
+
     fun remove(id: String, done: () -> Unit) = removePhotos(setOf(id)) { success ->
         if (success) done()
     }

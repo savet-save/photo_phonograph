@@ -54,7 +54,7 @@
     <string name="caption_number_arabic">阿拉伯数字（70）</string>
     <string name="caption_number_chinese">中文数字（七十）</string>
     <string name="caption_number_current">尺寸数字写法 · %1$s</string>
-    <string name="caption_number_help">适用于「长70／长七十」，在新转写或重新转写时生效。</string>
+    <string name="caption_number_help">适用于「长70／长七十」，在新转写或重新转录时生效。</string>
     <string name="caption_number_style">尺寸数字写法</string>
     <string name="caption_text_hint">输入照片字幕</string>
     <string name="caption_title_hint">字幕标题（选填）</string>
@@ -86,6 +86,10 @@
     <string name="create_static_photo_failed">无法生成静态照片</string>
     <string name="delete">删除</string>
     <string name="delete_count">删除（%1$d）</string>
+    <string name="delete_recording_and_captions">删除录音和字幕</string>
+    <string name="delete_recording_confirmation">删除这条录音和字幕？</string>
+    <string name="delete_recording_explanation">音轨「%1$s」的录音和字幕会一起删除。</string>
+    <string name="delete_recording_failed">无法删除录音和字幕</string>
     <string name="description_field_out_of_bounds">描述字段长度超出范围</string>
     <string name="detail_audio_duration">录音长度\n%1$s</string>
     <string name="detail_captions">字幕\n%1$s</string>
@@ -227,8 +231,9 @@
     <string name="remove_photo_failed">无法移除照片</string>
     <string name="remove_single_explanation">这张照片在应用内保存的录音和字幕也会一并移除。</string>
     <string name="retry">重试</string>
-    <string name="retry_transcript_failed">无法重新转写</string>
-    <string name="retry_transcription">重新转写</string>
+    <string name="retry_transcript_failed">无法重新转录</string>
+    <string name="retry_transcription">重新转录</string>
+    <string name="retry_transcription_discard_edits">重新转录会放弃本次未保存的字幕修改。</string>
     <string name="save">保存</string>
     <string name="save_as_file">另存为文件</string>
     <string name="save_audio_caption_validation_failed">保存时录音和字幕校验失败</string>
@@ -249,7 +254,8 @@
     <string name="select_edit_caption_track">选择要编辑字幕的音轨</string>
     <string name="select_overwrite_track">选择要覆盖的音轨</string>
     <string name="select_playback_track">选择播放音轨</string>
-    <string name="select_retry_transcription_track">选择要重新转写的音轨</string>
+    <string name="select_delete_recording_track">选择要删除的音轨</string>
+    <string name="select_retry_transcription_track">选择要重新转录的音轨</string>
     <string name="select_visible_captions">选择显示的字幕</string>
     <string name="selected">已选中</string>
     <string name="send_complete">发送完成</string>

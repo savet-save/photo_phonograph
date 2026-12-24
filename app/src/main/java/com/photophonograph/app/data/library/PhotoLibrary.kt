@@ -186,6 +186,30 @@ internal class PhotoLibrary(private val context: Context, private val dao: Libra
         }.let(::enqueue)
     }
 
+    suspend fun deleteRecording(id: String, trackId: String): Int {
+        val (entry, number, previousWork) = onDisk {
+            val old = find(id)
+            val removed = old.findTrack(trackId)
+            val tracks = old.tracks.filterNot { it.id == trackId }
+            val entry = old.withTracks(tracks).copy(
+                pendingWork = newId(), warning = old.warning.takeIf { tracks.isNotEmpty() },
+                updatedAt = System.currentTimeMillis(),
+            )
+            dao.update(entry)
+            removed.draftAudioName?.let { File(directory(id), it).delete() }
+            Triple(entry, removed.number, old.pendingWork)
+        }
+        enqueue(entry)
+        if (previousWork != null) {
+            try {
+                WorkManager.getInstance(context).cancelUniqueWork(workName(id, previousWork))
+            } catch (error: IllegalStateException) {
+                Log.w("PhotoPhonograph", "Unable to cancel superseded photo processing", error)
+            }
+        }
+        return number
+    }
+
     suspend fun delete(id: String) = delete(setOf(id))
 
     suspend fun delete(ids: Set<String>) {
@@ -361,7 +385,7 @@ internal class PhotoLibrary(private val context: Context, private val dao: Libra
             .build()
         try {
             WorkManager.getInstance(context)
-                .enqueueUniqueWork("photo-" + photo.id + "-" + work, ExistingWorkPolicy.KEEP, request)
+                .enqueueUniqueWork(workName(photo.id, work), ExistingWorkPolicy.KEEP, request)
         } catch (error: IllegalStateException) {
             // The pending token stays in Room so the next startup can enqueue it again.
             Log.w("PhotoPhonograph", "Unable to schedule saved photo processing", error)
@@ -392,7 +416,10 @@ internal class PhotoLibrary(private val context: Context, private val dao: Libra
     }
 
     private inner class PhotoParts(val photo: LibraryPhoto, val original: File, val recordings: List<TrackRecording>) {
-        fun stage(output: File) = store.stage(original, recordings, output, photo.photoTakenAt)
+        fun stage(output: File) {
+            if (recordings.isEmpty()) original.copyTo(output)
+            else store.stage(original, recordings, output, photo.photoTakenAt)
+        }
     }
 
     private fun parts(photo: LibraryPhoto, workspace: File): PhotoParts {
@@ -432,6 +459,7 @@ internal class PhotoLibrary(private val context: Context, private val dao: Libra
     private fun directory(id: String) = File(root, id)
     private fun image(photo: LibraryPhoto) = File(directory(photo.id), photo.imageName)
     private fun audioName(id: String) = "audio-$id.m4a"
+    private fun workName(id: String, work: String) = "photo-$id-$work"
     private fun newId() = UUID.randomUUID().toString()
 
     // Publish new file names before switching the Room pointer. Old files remain usable until the update succeeds.

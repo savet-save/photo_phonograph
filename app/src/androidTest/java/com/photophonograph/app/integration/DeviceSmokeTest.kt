@@ -840,6 +840,87 @@ class DeviceSmokeTest {
     }
 
     @Test
+    fun photoActionsRetranscribeAndDeleteSelectedRecordingWithItsCaption() = runBlocking {
+        val app = instrumentation.targetContext.applicationContext as PhotoApp
+        val library = app.library
+        val source = temp.newFile("recording-actions.png")
+        Bitmap.createBitmap(96, 72, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.CYAN)
+            source.outputStream().use { assertTrue(compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            recycle()
+        }
+        val draft = (PhotoStore(app).import(Uri.fromFile(source), temp.newFolder()) as PhotoStore.Import.Ready).draft
+        val audio = temp.newFile("recording-actions.m4a")
+        val wave = WaveReader.readWave(instrumentation.context.assets, "mandarin.wav")
+        encodeAac(wave.samples, wave.sampleRate, audio)
+        val duration = Audio.durationMs(audio)
+        val first = AudioTrack("edit-target", 1, duration, null, TranscriptStatus.EDITED, PhotoCaption("原字幕", "待删除音轨"))
+        val second = AudioTrack("audio-only", 2, duration, null, TranscriptStatus.FAILED, PhotoCaption(title = "保留音轨"))
+        val entry = library.add(draft.copy(recordings = listOf(TrackRecording(first, audio), TrackRecording(second, audio))))
+
+        suspend fun archived(predicate: (LibraryPhoto) -> Boolean): LibraryPhoto = withTimeout(90_000) {
+            library.photos.mapNotNull { photos ->
+                photos.firstOrNull { it.id == entry.id && it.pendingWork == null && predicate(it) }
+            }.first()
+        }
+
+        try {
+            archived { it.tracks.size == 2 }
+            ActivityScenario.launch<MainActivity>(Intent(app, MainActivity::class.java)).use { screen ->
+                untilDisplayed(screen, "recording-actions.png")
+                screen.onActivity { it.showPhoto(entry.id) }
+                setCaptions(screen, true)
+                untilDisplayed(screen, "原字幕")
+
+                fun openActions() {
+                    screen.onActivity { assertTrue(it.findViewById<View>(R.id.photo_more).performClick()) }
+                    clickDialogButton("照片操作", "文件详情", "文件详情", click = false)
+                }
+
+                fun assertActionHidden(label: String) {
+                    assertFalse(appWindowRoots().any { root ->
+                        root.findAccessibilityNodeInfosByText(label).any { it.text?.toString() == label && it.isVisibleToUser }
+                    })
+                }
+
+                openActions()
+                clickDialogButton("照片操作", "编辑字幕", "编辑字幕")
+                clickDialogButton("编辑字幕", "原字幕", "重新转录")
+                archived { it.tracks.first().caption.text.contains("我的研究") }
+                untilDisplayed(screen, "转录后的字幕") { it.contains("我的研究") }
+
+                openActions()
+                clickDialogButton("照片操作", "删除录音和字幕", "删除录音和字幕")
+                clickDialogButton("选择要删除的音轨", "2. 保留音轨", "1. 待删除音轨")
+                clickDialogButton("删除这条录音和字幕？", "待删除音轨", "删除")
+                val remaining = archived { it.tracks.map(AudioTrack::id) == listOf(second.id) }
+                assertEquals(second, remaining.tracks.single())
+                val remainingFile = File(app.filesDir, "library/${entry.id}/${remaining.imageName}")
+                val payload = checkNotNull(PhotoContainer.open(remainingFile, temp.newFolder()).payload)
+                assertEquals(setOf(2), payload.audio.keys)
+                assertArrayEquals(audio.readBytes(), payload.audio.getValue(2).readBytes())
+                assertFalse(payload.transcript.toString(Charsets.UTF_8).contains("我的研究"))
+
+                openActions()
+                assertActionHidden("编辑字幕")
+                clickDialogButton("照片操作", "删除录音和字幕", "删除录音和字幕")
+                clickDialogButton("删除这条录音和字幕？", "保留音轨", "删除")
+                val static = archived { !it.hasAudio }
+                assertFalse(static.hasAudio)
+                assertTrue(static.standaloneCaption.text.isBlank())
+                val stillPhoto = File(app.filesDir, "library/${entry.id}/${static.imageName}")
+                assertArrayEquals(source.readBytes(), stillPhoto.readBytes())
+
+                openActions()
+                assertActionHidden("编辑字幕")
+                assertActionHidden("删除录音和字幕")
+            }
+        } finally {
+            library.delete(entry.id)
+        }
+    }
+
+    @Test
     fun trackChoicesKeepNumbersOnOverwriteAndSurviveExport() = runBlocking {
         val app = instrumentation.targetContext.applicationContext as PhotoApp
         val library = app.library

@@ -6,6 +6,7 @@ import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.Insert
 import androidx.room.PrimaryKey
 import androidx.room.Query
@@ -17,7 +18,7 @@ import com.photophonograph.app.R
 import com.photophonograph.app.data.photo.PhotoFormat
 import kotlinx.coroutines.flow.Flow
 
-@Entity(tableName = "photos")
+@Entity(tableName = "photos", indices = [Index("imageFingerprint")])
 internal data class LibraryPhoto(
     @PrimaryKey val id: String,
     val name: String,
@@ -36,6 +37,7 @@ internal data class LibraryPhoto(
     @ColumnInfo(name = "recordedAt") val legacyRecordedAt: Long? = null,
     val storedTracks: List<AudioTrack>? = null,
     val storedCaption: PhotoCaption? = null,
+    val imageFingerprint: String? = null,
 ) {
     val tracks: List<AudioTrack>
         get() = storedTracks ?: legacyAudioId?.let {
@@ -67,11 +69,20 @@ internal interface LibraryDao {
     @Query("SELECT * FROM photos WHERE id = :id")
     suspend fun find(id: String): LibraryPhoto?
 
+    @Query("SELECT * FROM photos WHERE imageFingerprint = :fingerprint ORDER BY createdAt, id LIMIT 1")
+    suspend fun findByImageFingerprint(fingerprint: String): LibraryPhoto?
+
+    @Query("SELECT * FROM photos WHERE imageFingerprint IS NULL AND format = :format ORDER BY createdAt, id")
+    suspend fun withoutImageFingerprint(format: PhotoFormat): List<LibraryPhoto>
+
     @Insert
     suspend fun insert(photo: LibraryPhoto)
 
     @Update
     suspend fun update(photo: LibraryPhoto)
+
+    @Update
+    suspend fun update(photos: List<LibraryPhoto>)
 
     @Transaction
     suspend fun deletePhotos(ids: Set<String>) {
@@ -82,8 +93,8 @@ internal interface LibraryDao {
     suspend fun deleteChunk(ids: List<String>)
 }
 
-@Database(entities = [LibraryPhoto::class], version = 3, exportSchema = true,
-    autoMigrations = [AutoMigration(from = 1, to = 2), AutoMigration(from = 2, to = 3)])
+@Database(entities = [LibraryPhoto::class], version = 4, exportSchema = true,
+    autoMigrations = [AutoMigration(from = 1, to = 2), AutoMigration(from = 2, to = 3), AutoMigration(from = 3, to = 4)])
 @TypeConverters(PhotoMetadataConverters::class)
 internal abstract class LibraryDatabase : RoomDatabase() {
     abstract fun photos(): LibraryDao

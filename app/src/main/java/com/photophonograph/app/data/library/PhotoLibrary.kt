@@ -1,9 +1,16 @@
 package com.photophonograph.app.data.library
 
+import android.content.ContentResolver
 import android.content.Context
+import android.content.res.AssetFileDescriptor
 import android.graphics.Bitmap
 import android.net.Uri
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
+import android.system.StructTimespec
 import android.util.Log
+import android.util.LruCache
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
@@ -33,6 +40,16 @@ import kotlinx.coroutines.withContext
 internal class PhotoLibrary(private val context: Context, private val dao: LibraryDao, private val cache: PhotoCache) {
     data class Details(val photo: LibraryPhoto, val fileBytes: Long, val photoTakenAt: Long?)
 
+    sealed interface ViewingImport {
+        data class Saved(val photo: LibraryPhoto) : ViewingImport
+        data class NeedsStaticCopy(val pending: PhotoStore.Import.NeedsStaticCopy) : ViewingImport
+    }
+
+    private data class AttachmentVersion(
+        val uri: Uri, val device: Long, val inode: Long, val size: Long,
+        val modifiedAt: StructTimespec, val changedAt: StructTimespec,
+    )
+
     internal class AudioSnapshot(val file: File, private val workspace: File, private val cache: PhotoCache) : Closeable {
         override fun close() { cache.discard(workspace) }
     }
@@ -42,10 +59,65 @@ internal class PhotoLibrary(private val context: Context, private val dao: Libra
     private val onboarding = context.getSharedPreferences("onboarding", Context.MODE_PRIVATE)
     private val lock = Mutex()
     private val videoExportLock = Mutex()
+    private val attachmentFingerprints = LruCache<AttachmentVersion, String>(32)
     val photos = dao.observePhotos()
 
     fun import(uri: Uri, workspace: File, filename: String? = null, requireContainer: Boolean = false) =
         store.import(uri, workspace, filename, requireContainer)
+
+    suspend fun importForViewing(
+        uri: Uri, workspace: File, capturedAt: Long?, requireContainer: Boolean,
+    ): ViewingImport = withContext(Dispatchers.IO) {
+        if (uri.scheme != ContentResolver.SCHEME_CONTENT) {
+            return@withContext saveViewingImport(import(uri, workspace, requireContainer = requireContainer), capturedAt)
+        }
+
+        val source = context.contentResolver.openAssetFileDescriptor(uri, "r")
+            ?: throw ResourceIOException(R.string.read_selected_file_failed)
+        val (result, unchangedVersion) = source.use {
+            val version = attachmentVersion(uri, source, requireStart = true)
+            val saved = version?.let(attachmentFingerprints::get)?.let { dao.findByImageFingerprint(it) }
+            if (saved != null && version == attachmentVersion(uri, source)) {
+                return@withContext ViewingImport.Saved(saved)
+            }
+            source.createInputStream().use { input ->
+                val imported = store.import(uri, workspace, input, requireContainer = requireContainer)
+                imported to version?.takeIf { it == attachmentVersion(uri, source) }
+            }
+        }
+        val saved = saveViewingImport(result, capturedAt)
+        if (unchangedVersion != null && saved is ViewingImport.Saved) {
+            saved.photo.imageFingerprint?.let { attachmentFingerprints.put(unchangedVersion, it) }
+        }
+        saved
+    }
+
+    private suspend fun saveViewingImport(result: PhotoStore.Import, capturedAt: Long?): ViewingImport = when (result) {
+        is PhotoStore.Import.Ready -> {
+            val draft = result.draft
+            ViewingImport.Saved(add(
+                draft.copy(photoTakenAt = draft.photoTakenAt ?: capturedAt),
+                reuseExistingImage = draft.recordings.isNotEmpty(),
+            ))
+        }
+        is PhotoStore.Import.NeedsStaticCopy -> ViewingImport.NeedsStaticCopy(result)
+    }
+
+    private fun attachmentVersion(uri: Uri, source: AssetFileDescriptor, requireStart: Boolean = false): AttachmentVersion? {
+        if (source.startOffset != 0L) return null
+        val descriptor = source.fileDescriptor
+        val stat = try {
+            if (requireStart && Os.lseek(descriptor, 0L, OsConstants.SEEK_CUR) != 0L) return null
+            Os.fstat(descriptor)
+        } catch (_: ErrnoException) {
+            return null
+        }
+        // Keep stream-backed and coarse-timestamp sources on the full import path.
+        if (!OsConstants.S_ISREG(stat.st_mode) || stat.st_nlink <= 0L || stat.st_ctim.tv_nsec == 0L) return null
+        val declaredLength = source.declaredLength
+        if (declaredLength != AssetFileDescriptor.UNKNOWN_LENGTH && declaredLength != stat.st_size) return null
+        return AttachmentVersion(uri, stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtim, stat.st_ctim)
+    }
 
     suspend fun prepareNearbyShare(id: String, workspace: File): File {
         val (photo, output) = prepareExport(id, workspace, allowStatic = true)
@@ -102,7 +174,42 @@ internal class PhotoLibrary(private val context: Context, private val dao: Libra
         }
     }
 
-    suspend fun add(draft: PhotoDraft): LibraryPhoto = onDisk {
+    suspend fun add(draft: PhotoDraft, reuseExistingImage: Boolean = false): LibraryPhoto {
+        val fingerprint = if (reuseExistingImage) withContext(Dispatchers.IO) {
+            PhotoContainer.imageFingerprint(draft.image)
+        } else null
+        val (photo, added) = onDisk {
+            val existing = fingerprint?.let { findMatchingImage(it, draft.format) }
+            if (existing != null) existing to false else insertDraft(draft, fingerprint) to true
+        }
+        if (added) enqueue(photo)
+        return photo
+    }
+
+    private suspend fun findMatchingImage(fingerprint: String, format: PhotoFormat): LibraryPhoto? {
+        dao.findByImageFingerprint(fingerprint)?.let { return it }
+
+        val indexed = mutableListOf<LibraryPhoto>()
+        var match: LibraryPhoto? = null
+        for (photo in dao.withoutImageFingerprint(format)) {
+            val existingFingerprint = try {
+                PhotoContainer.imageFingerprint(image(photo))
+            } catch (error: IOException) {
+                Log.w("PhotoPhonograph", "Unable to index photo ${photo.id}", error)
+                continue
+            }
+            val updated = photo.copy(imageFingerprint = existingFingerprint)
+            indexed += updated
+            if (existingFingerprint == fingerprint) {
+                match = updated
+                break
+            }
+        }
+        if (indexed.isNotEmpty()) dao.update(indexed)
+        return match
+    }
+
+    private suspend fun insertDraft(draft: PhotoDraft, fingerprint: String?): LibraryPhoto {
         val id = newId()
         val tracks = draft.recordings.map { it.track.copy(draftAudioName = audioName(it.track.id)) }
         val now = System.currentTimeMillis()
@@ -110,7 +217,7 @@ internal class PhotoLibrary(private val context: Context, private val dao: Libra
             id = id, name = draft.name, format = draft.format, imageName = "original." + draft.format.extension,
             createdAt = now, updatedAt = now, storedTracks = tracks,
             pendingWork = if (tracks.isNotEmpty()) newId() else null, warning = draft.warning,
-            photoTakenAt = draft.photoTakenAt,
+            photoTakenAt = draft.photoTakenAt, imageFingerprint = fingerprint,
         )
         val directory = directory(id)
         check(directory.mkdirs())
@@ -122,8 +229,8 @@ internal class PhotoLibrary(private val context: Context, private val dao: Libra
             directory.deleteRecursively()
             throw error
         }
-        entry
-    }.also(::enqueue)
+        return entry
+    }
 
     suspend fun saveRecording(
         id: String, audio: File, durationMs: Long, recordedAt: Long, overwriteId: String? = null,

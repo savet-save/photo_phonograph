@@ -65,6 +65,7 @@ import com.photophonograph.app.data.library.LibraryDatabase
 import com.photophonograph.app.data.library.LibraryPhoto
 import com.photophonograph.app.data.library.OnboardingPhoto
 import com.photophonograph.app.data.library.PhotoCaption
+import com.photophonograph.app.data.library.PhotoLibrary
 import com.photophonograph.app.data.library.PhotoStore
 import com.photophonograph.app.data.library.TranscriptStatus
 import com.photophonograph.app.data.library.TrackRecording
@@ -551,6 +552,7 @@ class DeviceSmokeTest {
             assertEquals(1, track.number)
             assertNull(prior.photoTakenAt)
             assertNull(track.recordedAt)
+            assertNull(prior.imageFingerprint)
         } finally {
             db.close()
         }
@@ -658,7 +660,7 @@ class DeviceSmokeTest {
     }
 
     @Test
-    fun opensPhonographFromGenericViewIntentAndRejectsMissingArchive() = runBlocking {
+    fun opensPhonographFromGenericViewIntentAndReusesIdenticalOriginal() = runBlocking {
         val app = instrumentation.targetContext.applicationContext as PhotoApp
         val source = temp.newFile("source.png")
         Bitmap.createBitmap(64, 48, Bitmap.Config.ARGB_8888).apply {
@@ -672,6 +674,9 @@ class DeviceSmokeTest {
         val track = AudioTrack("external-track", 1, Audio.durationMs(audio), null, TranscriptStatus.EDITED, caption)
         val shared = app.cache.shareWorkspace()
         val name = "external-${shared.name}.bin"
+        val renamed = "renamed-${shared.name}.pph"
+        val savedName = "saved-${shared.name}.png"
+        val testNames = setOf(name, renamed, savedName)
         fun view(uri: Uri, mime: String) = Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime)
             .setPackage(app.packageName).addCategory(Intent.CATEGORY_BROWSABLE)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -692,13 +697,71 @@ class DeviceSmokeTest {
             PhotoStore(app).stage(source, listOf(TrackRecording(track, audio)), attachment, photoTakenAt = null)
             val external = view(uri(attachment), "application/octet-stream")
             assertTrue(resolves(external))
-            ActivityScenario.launch<MainActivity>(external).use { screen ->
+            val imported = ActivityScenario.launch<MainActivity>(external).use { screen ->
                 photoViewport(screen, name)
                 val imported = app.library.photos.first().single { it.name == name }
                 assertEquals(caption, imported.tracks.single().caption)
                 app.library.openAudio(imported.id, imported.tracks.single().id).use {
                     assertArrayEquals(audio.readBytes(), it.file.readBytes())
                 }
+                assertNotNull(imported.imageFingerprint)
+                imported
+            }
+
+            val cacheProbe = temp.newFolder()
+            val cached = app.library.importForViewing(uri(attachment), cacheProbe, capturedAt = null, requireContainer = true)
+                as PhotoLibrary.ViewingImport.Saved
+            assertEquals(imported.id, cached.photo.id)
+            assertTrue("A cached attachment should open without staging", cacheProbe.list().orEmpty().isEmpty())
+
+            val otherAudio = temp.newFile("updated-recording.m4a")
+            app.assets.open(OnboardingPhoto.audioAsset(2)).use { input ->
+                otherAudio.outputStream().use { input.copyTo(it) }
+            }
+            val changedTrack = track.copy(durationMs = Audio.durationMs(otherAudio), caption = PhotoCaption("重新分享的字幕"))
+            val changedAttachment = File(shared, renamed)
+            PhotoStore(app).stage(source, listOf(TrackRecording(changedTrack, otherAudio)), changedAttachment, photoTakenAt = null)
+            val reopen = view(uri(changedAttachment), "application/octet-stream")
+            ActivityScenario.launch<MainActivity>(reopen).use { screen ->
+                photoViewport(screen, name)
+                val reused = app.library.photos.first().single { it.name in testNames }
+                assertEquals(imported.id, reused.id)
+                assertEquals(caption, reused.tracks.single().caption)
+                app.library.openAudio(reused.id, reused.tracks.single().id).use {
+                    assertArrayEquals(audio.readBytes(), it.file.readBytes())
+                }
+            }
+            app.library.delete(imported.id)
+
+            val legacyDraft = (PhotoStore(app).import(Uri.fromFile(attachment), temp.newFolder()) as PhotoStore.Import.Ready)
+                .draft.copy(name = savedName)
+            val legacy = app.library.add(legacyDraft)
+            withTimeout(30_000) {
+                app.library.photos.mapNotNull { photos ->
+                    photos.firstOrNull { it.id == legacy.id && it.pendingWork == null }
+                }.first()
+            }
+            assertNull(legacy.imageFingerprint)
+            ActivityScenario.launch<MainActivity>(reopen).use { screen ->
+                photoViewport(screen, savedName)
+                val reused = app.library.photos.first().single { it.name in testNames }
+                assertEquals(legacy.id, reused.id)
+                assertEquals(caption, reused.tracks.single().caption)
+                assertEquals(imported.imageFingerprint, reused.imageFingerprint)
+            }
+
+            val replacement = temp.newFile("replacement.png")
+            Bitmap.createBitmap(64, 48, Bitmap.Config.ARGB_8888).apply {
+                eraseColor(Color.CYAN)
+                replacement.outputStream().use { assertTrue(compress(Bitmap.CompressFormat.PNG, 100, it)) }
+                recycle()
+            }
+            PhotoStore(app).stage(replacement, listOf(TrackRecording(changedTrack, otherAudio)), changedAttachment, photoTakenAt = null)
+            ActivityScenario.launch<MainActivity>(reopen).use { screen ->
+                photoViewport(screen, renamed)
+                val newPhoto = app.library.photos.first().single { it.name == renamed }
+                assertNotEquals(imported.imageFingerprint, newPhoto.imageFingerprint)
+                assertEquals(changedTrack.caption, newPhoto.tracks.single().caption)
             }
 
             val invalid = source.copyTo(File(shared, "missing-${shared.name}.bin"))
@@ -707,7 +770,7 @@ class DeviceSmokeTest {
             }
             assertFalse(app.library.photos.first().any { it.name == invalid.name })
         } finally {
-            app.library.photos.first().filter { it.name == name }.forEach { app.library.delete(it.id) }
+            app.library.photos.first().filter { it.name in testNames }.forEach { app.library.delete(it.id) }
             app.cache.discard(shared)
         }
     }

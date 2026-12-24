@@ -17,6 +17,7 @@ import com.photophonograph.app.data.photo.StaticPhoto
 import com.photophonograph.app.utils.ResourceIOException
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.nio.file.Files
 import java.time.DateTimeException
 import java.time.LocalDateTime
@@ -48,22 +49,27 @@ internal class PhotoStore(private val context: Context) {
     }
 
     fun import(uri: Uri, workspace: File, filename: String? = null, requireContainer: Boolean = false): Import {
+        val stream = context.contentResolver.openInputStream(uri) ?: throw ResourceIOException(R.string.read_selected_file_failed)
+        return stream.use { import(uri, workspace, it, filename, requireContainer) }
+    }
+
+    fun import(
+        uri: Uri, workspace: File, stream: InputStream, filename: String? = null, requireContainer: Boolean = false,
+    ): Import {
         val directory = Files.createTempDirectory(workspace.toPath(), "draft-").toFile()
         try {
             val name = filename ?: displayName(uri) ?: newPhotoName(context)
             val phonographFile = requireContainer || name.endsWith(".pph", ignoreCase = true)
             val source = File(directory, "source")
-            val stream = context.contentResolver.openInputStream(uri) ?: throw ResourceIOException(R.string.read_selected_file_failed)
-            stream.buffered().use { input ->
-                if (phonographFile) {
-                    try {
-                        PhotoFormat.checkHeader(input)
-                    } catch (error: ResourceIOException) {
-                        throw ResourceIOException(R.string.invalid_phonograph_file, error)
-                    }
+            val input = stream.buffered()
+            if (phonographFile) {
+                try {
+                    PhotoFormat.checkHeader(input)
+                } catch (error: ResourceIOException) {
+                    throw ResourceIOException(R.string.invalid_phonograph_file, error)
                 }
-                source.outputStream().buffered().use { input.copyTo(it) }
             }
+            source.outputStream().buffered().use { input.copyTo(it) }
             val opened = PhotoContainer.open(source, directory)
             if (phonographFile && opened.payload == null) throw ResourceIOException(R.string.invalid_phonograph_file)
             if (opened.image != source) source.delete()

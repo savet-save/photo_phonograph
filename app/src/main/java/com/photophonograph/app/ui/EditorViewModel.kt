@@ -16,7 +16,7 @@ import com.photophonograph.app.audio.MicrophoneRecording
 import com.photophonograph.app.data.library.CaptionBounds
 import com.photophonograph.app.data.library.LibraryPhoto
 import com.photophonograph.app.data.library.OnboardingPhoto
-import com.photophonograph.app.data.library.PhotoStore
+import com.photophonograph.app.data.library.PhotoLibrary
 import com.photophonograph.app.data.photo.PhotoContainer
 import com.photophonograph.app.utils.ResourceIOException
 import java.io.File
@@ -146,7 +146,7 @@ internal class EditorViewModel(application: Application) : AndroidViewModel(appl
         }
         importing.value = ImportState(loading = true)
         viewModelScope.launch {
-            val imported = mutableListOf<String>()
+            val imported = linkedSetOf<String>()
             var firstWarning: String? = null
             var failed = 0
             try {
@@ -167,7 +167,7 @@ internal class EditorViewModel(application: Application) : AndroidViewModel(appl
                 if (captured != null) withContext(NonCancellable + Dispatchers.IO) { app.cache.discard(captured) }
                 importing.value = ImportState()
             }
-            if (imported.isNotEmpty()) eventChannel.trySend(Event.OpenPhotos(imported))
+            if (imported.isNotEmpty()) eventChannel.trySend(Event.OpenPhotos(imported.toList()))
             if (uris.size > 1 && failed > 0) message(app.getString(R.string.import_failed_count, failed))
             else firstWarning?.let(::message)
         }
@@ -180,13 +180,12 @@ internal class EditorViewModel(application: Application) : AndroidViewModel(appl
     private suspend fun importPhoto(uri: Uri, capturedAt: Long?, requireContainer: Boolean): LibraryPhoto? {
         val workspace = app.cache.workspace("import-")
         try {
-            val result = withContext(Dispatchers.IO) { library.import(uri, workspace, requireContainer = requireContainer) }
-            val draft = when (result) {
-                is PhotoStore.Import.Ready -> result.draft
-                is PhotoStore.Import.NeedsStaticCopy -> {
+            return when (val result = library.importForViewing(uri, workspace, capturedAt, requireContainer)) {
+                is PhotoLibrary.ViewingImport.Saved -> result.photo
+                is PhotoLibrary.ViewingImport.NeedsStaticCopy -> {
                     val decision = CompletableDeferred<Boolean>()
                     staticCopyDecision = decision
-                    importing.value = ImportState(staticCopyName = result.name)
+                    importing.value = ImportState(staticCopyName = result.pending.name)
                     val convert = try {
                         decision.await()
                     } finally {
@@ -194,10 +193,10 @@ internal class EditorViewModel(application: Application) : AndroidViewModel(appl
                         importing.value = ImportState(loading = true)
                     }
                     if (!convert) return null
-                    withContext(Dispatchers.IO) { library.staticCopy(result) }
+                    val draft = withContext(Dispatchers.IO) { library.staticCopy(result.pending) }
+                    library.add(draft.copy(photoTakenAt = draft.photoTakenAt ?: capturedAt))
                 }
             }
-            return library.add(draft.copy(photoTakenAt = draft.photoTakenAt ?: capturedAt))
         } finally {
             withContext(NonCancellable + Dispatchers.IO) { app.cache.discard(workspace) }
         }

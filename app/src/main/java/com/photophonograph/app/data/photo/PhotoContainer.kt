@@ -11,6 +11,7 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
+import java.security.MessageDigest
 import java.util.zip.CRC32
 import java.util.zip.CheckedOutputStream
 import java.util.zip.ZipEntry
@@ -162,6 +163,19 @@ internal object PhotoContainer {
                 return Opened(image, format, null, R.string.container_corrupted_warning)
             }
         }
+    }
+
+    fun imageFingerprint(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        RandomAccessFile(file, "r").use { input ->
+            val imageSize = readLocator(input)?.imageSize ?: input.length()
+            input.seek(0)
+            copyRange(input, object : OutputStream() {
+                override fun write(value: Int) = digest.update(value.toByte())
+                override fun write(bytes: ByteArray, offset: Int, length: Int) = digest.update(bytes, offset, length)
+            }, imageSize)
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
     fun extractAudio(source: File, directory: File, number: Int): File {

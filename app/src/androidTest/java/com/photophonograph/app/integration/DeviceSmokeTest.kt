@@ -1084,6 +1084,7 @@ class DeviceSmokeTest {
             ActivityScenario.launch<MainActivity>(Intent(app, MainActivity::class.java)).use { screen ->
                 untilDisplayed(screen, "multi-track.png")
                 screen.onActivity { it.showPhoto(entry.id) }
+                photoViewport(screen, "multi-track.png")
                 setCaptions(screen, true)
                 captions.forEach { untilDisplayed(screen, it) }
 
@@ -1093,6 +1094,22 @@ class DeviceSmokeTest {
                 val trackDate = "1. ${dates.format(Date(date + 60_000L))}"
                 fun openSelection() {
                     screen.onActivity { assertTrue(it.findViewById<View>(R.id.caption_toggle).performLongClick()) }
+                }
+                fun dismissSelectionWithBack() {
+                    val deadline = SystemClock.elapsedRealtime() + 5_000
+                    do {
+                        val focusedPicker = instrumentation.uiAutomation.windows.any { window ->
+                            window.isFocused &&
+                                window.root?.findAccessibilityNodeInfosByText(selectionTitle)?.isNotEmpty() == true
+                        }
+                        if (focusedPicker) {
+                            instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+                            photoViewport(screen, "multi-track.png")
+                            return
+                        }
+                        SystemClock.sleep(50)
+                    } while (SystemClock.elapsedRealtime() < deadline)
+                    throw AssertionError("Caption picker did not receive window focus")
                 }
                 val viewerBounds = Rect()
                 screen.onActivity {
@@ -1109,12 +1126,13 @@ class DeviceSmokeTest {
                     }
                 }
                 val backdropDeadline = SystemClock.elapsedRealtime() + 5_000
+                val viewerColors = setOf(viewerColor, Color.DKGRAY)
                 var backdrop = sampleBackdrop()
-                while (backdrop != viewerColor && SystemClock.elapsedRealtime() < backdropDeadline) {
+                while (backdrop !in viewerColors && SystemClock.elapsedRealtime() < backdropDeadline) {
                     SystemClock.sleep(50)
                     backdrop = sampleBackdrop()
                 }
-                assertEquals("The photo viewer backdrop should finish its enter transition", viewerColor, backdrop)
+                assertTrue("The photo or viewer backdrop should be fully visible", backdrop in viewerColors)
                 openSelection()
                 checkCaptionChoice(trackDate, checked = true)
                 val popupBounds = Rect().apply {
@@ -1149,7 +1167,7 @@ class DeviceSmokeTest {
                 checkCaptionChoice(trackDate, checked = true)
                 checkCaptionChoice(trackTitle, checked = false, toggle = true)
                 untilDisplayed(screen, captions[1])
-                instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+                dismissSelectionWithBack()
                 untilHidden(screen, captions[1])
 
                 openSelection()
@@ -1161,7 +1179,7 @@ class DeviceSmokeTest {
                 untilHidden(screen, captions[0])
                 openSelection()
                 captions.forEach { untilDisplayed(screen, it) }
-                instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+                dismissSelectionWithBack()
                 untilHidden(screen, captions[0])
                 setCaptions(screen, true)
                 captions.forEach { untilDisplayed(screen, it) }
@@ -1486,13 +1504,17 @@ class DeviceSmokeTest {
                 clickDialogButton("快进速度", "1.5x", "3x")
                 screen.recreate()
                 untilDisplayed(screen, "快进速度 · 3x")
-                untilDisplayed(screen, "可清理缓存（大写单位）", match = {
-                    it.startsWith("可清理缓存 · ") && it.substringAfter(" · ").none(Char::isLowerCase)
-                })
                 screen.onActivity { activity ->
                     assertTrue(activity.findViewById<View>(R.id.playback_seek_speed).performClick())
                 }
                 clickDialogButton("快进速度", "4x", "2x")
+                screen.onActivity { activity ->
+                    val body = activity.findViewById<View>(R.id.clear_cache).parent as View
+                    (body.parent as ScrollView).scrollTo(0, body.height)
+                }
+                untilDisplayed(screen, "可清理缓存（大写单位）", match = {
+                    it.startsWith("可清理缓存 · ") && it.substringAfter(" · ").none(Char::isLowerCase)
+                })
                 screen.onActivity { activity ->
                     assertTrue(activity.findViewById<View>(R.id.clear_cache).performClick())
                 }

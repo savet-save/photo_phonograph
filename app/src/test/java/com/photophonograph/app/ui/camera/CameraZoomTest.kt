@@ -22,6 +22,22 @@ class CameraZoomTest {
     }
 
     @Test
+    fun computesWideAngleFromTheActiveMainSensorAndDifferentSensorSizes() {
+        val main = LensOptics(5f, 8f, null)
+        val wide = LensOptics(1.875f, 5f, null)
+        assertEquals(0.6f, wide.ratioTo(main)!!, 0.0001f)
+        assertEquals(1f, LensOptics(2.5f, 4f, null).ratioTo(main)!!, 0.0001f)
+    }
+
+    @Test
+    fun usesCalibratedFieldOfViewWhenPhysicalSizeIsMissing() {
+        val main = LensOptics(5f, 8f, 0.75f)
+        assertEquals(0.6f, LensOptics(2f, null, 0.45f).ratioTo(main)!!, 0.0001f)
+        assertNull(LensOptics(2f, null, null).ratioTo(main))
+        assertNull(LensOptics(0f, 6f, null).ratioTo(main))
+    }
+
+    @Test
     fun reservesPresetHighlightForMatchingRatios() {
         val presets = cameraZoomPresets(0.6f, 8f)
         assertEquals(0.6f, selectedCameraZoomPreset(presets, 0.6f))

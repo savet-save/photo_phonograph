@@ -78,6 +78,7 @@ import com.photophonograph.app.ui.EditorViewModel
 import com.photophonograph.app.ui.MainActivity
 import com.photophonograph.app.ui.album.LibraryFragment
 import com.photophonograph.app.ui.camera.CameraActivity
+import com.photophonograph.app.ui.camera.CameraZoomBar
 import com.photophonograph.app.ui.camera.setCameraPreviewGestures
 import com.photophonograph.app.ui.common.dp
 import com.photophonograph.app.ui.common.viewerColor
@@ -152,6 +153,43 @@ class DeviceSmokeTest {
                     assertEquals(destination, factory.instantiate(activity.classLoader, savedName).javaClass)
                 }
             }
+        }
+    }
+
+    @Test
+    fun cameraZoomBarDistinguishesAnActualLensFromTheSystemCameraShortcut() {
+        instrumentation.runOnMainSync {
+            val context = ContextThemeWrapper(instrumentation.targetContext, R.style.AppTheme)
+            var requestedRatio: Float? = null
+            var systemRequests = 0
+            val bar = CameraZoomBar(context).apply {
+                onZoom = { requestedRatio = it }
+                onSystemWide = { systemRequests++ }
+            }
+            val presets = listOf(0.6f, 1f, 2f)
+            bar.render(presets, 1f, offerSystemWide = false)
+            val wide = bar.getChildAt(0) as TextView
+            val normal = bar.getChildAt(1) as TextView
+            val format = java.text.NumberFormat.getNumberInstance(context.resources.configuration.locales[0])
+            val label = format.format(0.6)
+            assertEquals(label, wide.text.toString())
+            assertEquals(context.getString(R.string.camera_zoom_ratio, format.format(1)), normal.text.toString())
+            assertTrue(normal.isSelected)
+            assertTrue(wide.performClick())
+            assertEquals(0.6f, requestedRatio)
+            bar.render(presets, 0.6f, offerSystemWide = false)
+            assertTrue(wide.isSelected)
+            assertFalse(normal.isSelected)
+            assertEquals(context.getString(R.string.camera_zoom_ratio, label), wide.text.toString())
+            assertEquals(format.format(1), normal.text.toString())
+            assertEquals(0, systemRequests)
+
+            bar.render(listOf(1f, 2f), 1f, offerSystemWide = true)
+            val system = bar.getChildAt(0) as TextView
+            assertEquals(context.getString(R.string.camera_system_wide), system.text.toString())
+            assertTrue(system.performClick())
+            assertEquals(1, systemRequests)
+            assertEquals(0.6f, requestedRatio)
         }
     }
 

@@ -51,6 +51,10 @@
     <string name="camera_zoom_current">当前缩放 %1$s 倍</string>
     <string name="camera_zoom_ratio">%1$s×</string>
     <string name="camera_zoom_to">缩放至 %1$s 倍</string>
+    <string name="camera_system_wide">系统广角</string>
+    <string name="camera_system_wide_description">打开系统相机选择超广角拍照</string>
+    <string name="camera_system_wide_hint">请在系统相机中选择超广角（如 0.6×），拍完后会自动导入。</string>
+    <string name="camera_wide_failed">无法启用超广角，可点击「系统广角」拍摄</string>
     <string name="cancel">取消</string>
     <string name="cannot_read_recording">录音无法读取</string>
     <string name="caption_gesture_help">拖动字幕或边缘</string>

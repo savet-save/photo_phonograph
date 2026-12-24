@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.view.View
+import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -79,7 +80,10 @@ class MainActivity : AppCompatActivity() {
     private val videoDocument = registerForActivityResult(ActivityResultContracts.CreateDocument("video/mp4"), ::saveDocument)
     private val phonographDocument = registerForActivityResult(ActivityResultContracts.CreateDocument(PhotoContainer.DOCUMENT_MIME), ::saveDocument)
     private val camera = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        if (result.resultCode == RESULT_OK) {
+        if (result.resultCode == CameraActivity.SYSTEM_WIDE) {
+            Toast.makeText(this, R.string.camera_system_wide_hint, Toast.LENGTH_LONG).show()
+            launchSystemCamera()
+        } else if (result.resultCode == RESULT_OK) {
             val data = result.data
             data?.getStringExtra(CameraActivity.PHOTO_PATH)?.let { path ->
                 val file = File(path)

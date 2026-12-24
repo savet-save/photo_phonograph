@@ -436,11 +436,6 @@ class PhotoViewerFragment : Fragment() {
                 })
             }
             if (photo.hasAudio) {
-                add(getString(R.string.retry_transcription) to {
-                    requireContext().chooseTrack(getString(R.string.select_retry_transcription_track), photo.tracks) {
-                        model.retryTranscription(photo.id, it.id)
-                    }
-                })
                 add(getString(R.string.export_phonograph_photo) to { host.exportChoices(photo) })
             }
             add(getString(R.string.share_options) to { host.shareChoices(listOf(photo)) })

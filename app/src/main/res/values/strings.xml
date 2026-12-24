@@ -15,7 +15,7 @@
     <string name="add_photos">添加照片</string>
     <string name="adjust_caption_bounds">调整字幕位置与大小</string>
     <string name="advertise_invite">发布扫码邀请</string>
-    <string name="album_empty">还没有照片\n点「添加照片」开始留声</string>
+    <string name="album_empty">还没有照片\n点右下角的加号添加照片，或用相机拍照</string>
     <string name="album_photo_description">%1$s，%2$s</string>
     <string name="album_remove_count">从相册移除 %1$d 张照片？</string>
     <string name="album_remove_explanation">应用内保存的照片、录音和字幕会一并移除。手机里的原始照片不会受影响。</string>
@@ -258,7 +258,6 @@
     <string name="select_overwrite_track">选择要覆盖的音轨</string>
     <string name="select_playback_track">选择播放音轨</string>
     <string name="select_delete_recording_track">选择要删除的音轨</string>
-    <string name="select_retry_transcription_track">选择要重新转录的音轨</string>
     <string name="select_visible_captions">选择显示的字幕</string>
     <string name="selected">已选中</string>
     <string name="send_complete">发送完成</string>

@@ -1,6 +1,7 @@
 package com.photophonograph.app.ui.album
 
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Rect
@@ -37,8 +38,8 @@ import androidx.navigation.navOptions
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
-import com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.floatingactionbutton.FloatingActionButton
 import com.google.android.material.navigation.NavigationView
 import com.photophonograph.app.R
 import com.photophonograph.app.data.library.LibraryPhoto
@@ -116,7 +117,7 @@ class LibraryFragment : Fragment() {
 
         fun renderSelection() {
             editBack.isEnabled = editing
-            album.add.isVisible = !editing
+            album.addControls.isVisible = !editing
             album.sort.isEnabled = !editing
             album.openMenu.isEnabled = !editing
             album.setDrawerLockMode(if (editing) DrawerLayout.LOCK_MODE_LOCKED_CLOSED else DrawerLayout.LOCK_MODE_UNLOCKED)
@@ -204,6 +205,7 @@ class LibraryFragment : Fragment() {
                 .show()
         }
         album.add.setOnClickListener { host.addPhoto() }
+        album.camera.setOnClickListener { host.requestCamera() }
         album.openMenu.setOnClickListener { album.openDrawer(GravityCompat.START) }
         album.navigation.setNavigationItemSelectedListener { item ->
             val nav = findNavController()
@@ -272,9 +274,12 @@ private class AlbumView(context: Context) : DrawerLayout(context) {
         setLineSpacing(context.dp(6).toFloat(), 1f)
         setPadding(context.dp(20), 0, context.dp(20), context.dp(80))
     }
-    val add = ExtendedFloatingActionButton(context).apply {
-        text = context.getString(R.string.add_photos)
-        setIconResource(R.drawable.ic_add)
+    val add = addControl(R.drawable.ic_add, R.string.add_photos).apply { id = R.id.album_add_photo }
+    val camera = addControl(R.drawable.ic_camera, R.string.take_photo).apply { id = R.id.album_take_photo }
+    val addControls = LinearLayout(context).apply {
+        val buttonSize = context.dp(56)
+        addView(camera, LinearLayout.LayoutParams(buttonSize, buttonSize))
+        addView(add, LinearLayout.LayoutParams(buttonSize, buttonSize).apply { marginStart = context.dp(10) })
     }
     val sort = Button(context, null, android.R.attr.borderlessButtonStyle)
     val cancel = Button(context, null, android.R.attr.borderlessButtonStyle).apply { text = context.getString(R.string.cancel) }
@@ -309,7 +314,7 @@ private class AlbumView(context: Context) : DrawerLayout(context) {
         val content = FrameLayout(context)
         content.addView(gallery, FrameLayout.LayoutParams(-1, -1))
         content.addView(empty, FrameLayout.LayoutParams(-1, -1))
-        content.addView(add, FrameLayout.LayoutParams(-2, -2, Gravity.END or Gravity.BOTTOM).apply {
+        content.addView(addControls, FrameLayout.LayoutParams(-2, -2, Gravity.END or Gravity.BOTTOM).apply {
             marginEnd = context.dp(20)
             bottomMargin = context.dp(20)
         })
@@ -318,6 +323,15 @@ private class AlbumView(context: Context) : DrawerLayout(context) {
         addView(album, LayoutParams(-1, -1))
         val drawerWidth = minOf(280, resources.configuration.screenWidthDp - 56).coerceAtLeast(176)
         addView(navigation, LayoutParams(context.dp(drawerWidth), -1, GravityCompat.START))
+    }
+
+    private fun addControl(icon: Int, description: Int) = FloatingActionButton(context).apply {
+        setImageResource(icon)
+        contentDescription = context.getString(description)
+        imageTintList = ColorStateList.valueOf(inkColor)
+        backgroundTintList = ColorStateList.valueOf(accentContainer)
+        size = FloatingActionButton.SIZE_NORMAL
+        shapeAppearanceModel = shapeAppearanceModel.withCornerSize(context.dp(16).toFloat())
     }
 }
 

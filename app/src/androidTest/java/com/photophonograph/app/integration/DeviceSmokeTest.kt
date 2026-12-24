@@ -36,6 +36,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.ImageButton
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.content.FileProvider
@@ -72,6 +73,7 @@ import com.photophonograph.app.data.library.TrackRecording
 import com.photophonograph.app.data.photo.PhotoContainer
 import com.photophonograph.app.data.photo.PhotoFormat
 import com.photophonograph.app.data.photo.StaticPhoto
+import com.photophonograph.app.ui.CameraMode
 import com.photophonograph.app.ui.EditorViewModel
 import com.photophonograph.app.ui.MainActivity
 import com.photophonograph.app.ui.album.LibraryFragment
@@ -993,6 +995,7 @@ class DeviceSmokeTest {
                 }
 
                 openActions()
+                assertActionHidden("重新转录")
                 clickDialogButton("照片操作", "编辑字幕", "编辑字幕")
                 clickDialogButton("编辑字幕", "原字幕", "重新转录")
                 archived { it.tracks.first().caption.text.contains("我的研究") }
@@ -1460,6 +1463,59 @@ class DeviceSmokeTest {
             }
         } finally {
             app.captionNumberStyle = original
+        }
+    }
+
+    @Test
+    fun albumShowsSeparateIconButtonsForCameraAndAddingPhotos() = runBlocking {
+        val app = instrumentation.targetContext.applicationContext as PhotoApp
+        val cameraRequests = Channel<Unit>(1)
+        val monitor = object : Instrumentation.ActivityMonitor() {
+            override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
+                val opensCamera = intent.component?.className == CameraActivity::class.java.name
+                val requestsCameraPermission = intent.getStringArrayExtra("android.content.pm.extra.REQUEST_PERMISSIONS_NAMES")
+                    .orEmpty().contains(android.Manifest.permission.CAMERA)
+                if (!opensCamera && !requestsCameraPermission) return null
+                cameraRequests.trySend(Unit)
+                return Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null)
+            }
+        }
+        instrumentation.addMonitor(monitor)
+        try {
+            ActivityScenario.launch<MainActivity>(Intent(app, MainActivity::class.java)).use { screen ->
+                untilDisplayed(screen, "我的相册")
+                screen.onActivity { activity ->
+                    val camera = activity.findViewById<ImageButton>(R.id.album_take_photo)
+                    val add = activity.findViewById<ImageButton>(R.id.album_add_photo)
+                    assertEquals("拍照", camera.contentDescription)
+                    assertEquals("添加照片", add.contentDescription)
+                    assertNotNull(camera.drawable)
+                    assertNotNull(add.drawable)
+                    assertEquals(camera.top, add.top)
+                    assertTrue(camera.right <= add.left)
+                    assertTrue(add.performClick())
+                }
+                clickDialogButton("添加照片", "选照片", "打开文件", click = false)
+                assertFalse(appWindowRoots().any { root ->
+                    root.findAccessibilityNodeInfosByText("拍照").any { it.text?.toString() == "拍照" && it.isVisibleToUser }
+                })
+                instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+
+                screen.onActivity { activity ->
+                    val model = ViewModelProvider(activity)[EditorViewModel::class.java]
+                    val previousMode = model.cameraMode
+                    try {
+                        model.cameraMode = CameraMode.IN_APP
+                        assertTrue(activity.findViewById<View>(R.id.album_take_photo).performClick())
+                    } finally {
+                        model.cameraMode = previousMode
+                    }
+                }
+                withTimeout(5_000) { cameraRequests.receive() }
+            }
+        } finally {
+            instrumentation.removeMonitor(monitor)
+            cameraRequests.close()
         }
     }
 

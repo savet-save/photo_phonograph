@@ -202,7 +202,6 @@ class MainActivity : AppCompatActivity() {
     internal fun addPhoto() {
         showActions(getString(R.string.add_photos), listOf(
             getString(R.string.pick_photos) to ::selectPhotos,
-            getString(R.string.take_photo) to ::requestCamera,
             getString(R.string.open_file) to {
                 openDocument.launch(arrayOf("image/jpeg", "image/png", PhotoContainer.DOCUMENT_MIME, "application/octet-stream"))
             },
@@ -267,7 +266,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun requestCamera() {
+    internal fun requestCamera() {
         if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) launchCamera()
         else cameraPermission.launch(Manifest.permission.CAMERA)
     }

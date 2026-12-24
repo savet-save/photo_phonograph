@@ -1,0 +1,18 @@
+中文 RBT3 INT8 ONNX
+
+原始模型 hfl/rbt3，由哈尔滨工业大学与科大讯飞联合实验室（HFL）发布
+INT8 ONNX 导出由 geofqiu0 发布
+许可证 Apache License, Version 2.0
+
+原始模型
+https://huggingface.co/hfl/rbt3
+
+ONNX 固定修订
+https://huggingface.co/geofqiu0/rbt3-ONNX/tree/1759ee0b9969067d112ce1e265d2e8c8109800c7
+
+模型论文
+Cui 等，Revisiting Pre-Trained Models for Chinese Natural Language Processing，Findings of EMNLP 2020
+https://doi.org/10.18653/v1/2020.findings-emnlp.58
+
+上游的 onnx/model_int8.onnx 和 vocab.txt 原样打包为 assets/rbt3/model.int8.onnx 和 assets/rbt3/vocab.txt。
+Apache 2.0 许可证全文位于 assets/licenses/rbt3-apache-2.0.txt。

@@ -5,6 +5,7 @@ import android.util.Log
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.photophonograph.app.audio.MandarinRecognizer
+import com.photophonograph.app.audio.Rbt3CaptionCorrector
 import com.photophonograph.app.data.library.TranscriptStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -27,8 +28,12 @@ class PhotoProcessingWorker(context: Context, params: WorkerParameters) : Corout
                     val transcript = try {
                         library.openAudio(id, track.id).use { recording ->
                             withContext(Dispatchers.Default) {
-                                MandarinRecognizer(app.assets).transcribe(recording.file) { ensureActive() }
-                            }.replace(unknownWord, "").trim().takeIf { text -> text.any(Char::isLetterOrDigit) }
+                                val text = MandarinRecognizer(app.assets).transcribe(recording.file) { ensureActive() }
+                                    .replace(unknownWord, "").trim()
+                                text.takeIf { it.any(Char::isLetterOrDigit) }?.let {
+                                    Rbt3CaptionCorrector(app).correct(it, app.captionNumberStyle) { ensureActive() }
+                                }
+                            }
                         }
                     } catch (error: CancellationException) {
                         throw error

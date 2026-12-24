@@ -57,6 +57,7 @@ import com.k2fsa.sherpa.onnx.WaveReader
 import com.photophonograph.app.PhotoApp
 import com.photophonograph.app.R
 import com.photophonograph.app.audio.Audio
+import com.photophonograph.app.audio.CaptionNumberStyle
 import com.photophonograph.app.audio.MandarinRecognizer
 import com.photophonograph.app.data.library.AudioTrack
 import com.photophonograph.app.data.library.CaptionBounds
@@ -1228,6 +1229,33 @@ class DeviceSmokeTest {
     }
 
     @Test
+    fun settingsPersistsCaptionNumberStyle() {
+        val app = instrumentation.targetContext.applicationContext as PhotoApp
+        val original = app.captionNumberStyle
+        try {
+            app.captionNumberStyle = CaptionNumberStyle.ARABIC
+            ActivityScenario.launch<MainActivity>(Intent(app, MainActivity::class.java)).use { screen ->
+                openAlbumMenuItem(screen, "设置", R.id.settingsFragment)
+                untilDisplayed(screen, "尺寸数字写法 · 阿拉伯数字（70）")
+                screen.onActivity { activity ->
+                    assertTrue(activity.findViewById<View>(R.id.caption_number_style).performClick())
+                }
+                clickDialogButton("尺寸数字写法", "阿拉伯数字（70）", "中文数字（七十）")
+                assertEquals(CaptionNumberStyle.CHINESE, app.captionNumberStyle)
+                screen.recreate()
+                untilDisplayed(screen, "尺寸数字写法 · 中文数字（七十）")
+                screen.onActivity { activity ->
+                    assertTrue(activity.findViewById<View>(R.id.caption_number_style).performClick())
+                }
+                clickDialogButton("尺寸数字写法", "中文数字（七十）", "阿拉伯数字（70）")
+                assertEquals(CaptionNumberStyle.ARABIC, app.captionNumberStyle)
+            }
+        } finally {
+            app.captionNumberStyle = original
+        }
+    }
+
+    @Test
     fun albumMenuPersistsPlaybackPreferenceAndClearsOnlyAvailableCache() = runBlocking {
         val app = instrumentation.targetContext.applicationContext as PhotoApp
         val active = app.cache.workspace("recording-")
@@ -1254,7 +1282,9 @@ class DeviceSmokeTest {
                     (body.parent as ScrollView).scrollTo(0, body.height)
                     assertTrue(activity.window.decorView.findText("查看模型来源与许可证")?.performClick() == true)
                 }
-                clickDialogButton("模型来源与许可证", "Version 2.0, January 2004", "关闭")
+                clickDialogButton("模型来源与许可证", "Version 2.0, January 2004", "关闭", click = false)
+                clickDialogButton("模型来源与许可证", "哈尔滨工业大学与科大讯飞联合实验室", "关闭", click = false)
+                clickDialogButton("模型来源与许可证", "Fabian Giesen, 2016", "关闭")
                 screen.onActivity { it.onBackPressedDispatcher.onBackPressed() }
                 untilDisplayed(screen, "我的相册")
                 openAlbumMenuItem(screen, "设置", R.id.settingsFragment)
@@ -1498,10 +1528,16 @@ class DeviceSmokeTest {
                 if (root.findAccessibilityNodeInfosByText(title).isEmpty() ||
                     root.findAccessibilityNodeInfosByText(bodyText).isEmpty()
                 ) null else root.findAccessibilityNodeInfosByText(button)
-                    .firstOrNull { it.isClickable && it.isVisibleToUser }
+                    .firstOrNull { it.isVisibleToUser && (it.isClickable || it.isCheckable) }
             }
             if (action != null) {
-                if (click) assertTrue(action.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                if (click && !action.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    assertTrue(action.isCheckable)
+                    val bounds = Rect().also(action::getBoundsInScreen)
+                    val down = SystemClock.uptimeMillis()
+                    sendTouch(down, MotionEvent.ACTION_DOWN, bounds.exactCenterY(), bounds.exactCenterX())
+                    sendTouch(down, MotionEvent.ACTION_UP, bounds.exactCenterY(), bounds.exactCenterX())
+                }
                 instrumentation.waitForIdleSync()
                 return
             }

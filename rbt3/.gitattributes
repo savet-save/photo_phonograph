@@ -1,0 +1,3 @@
+src/main/assets/rbt3/model.int8.onnx binary
+src/main/assets/rbt3/vocab.txt -text
+src/main/cpp/onnxruntime/*.h text eol=lf

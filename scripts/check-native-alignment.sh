@@ -9,6 +9,7 @@ unzip -q "$apk" 'lib/*/*.so' -d "$work"
 for abi in arm64-v8a armeabi-v7a x86 x86_64; do
     test -f "$work/lib/$abi/libsherpa-onnx-jni.so"
     test -f "$work/lib/$abi/libonnxruntime.so"
+    test -f "$work/lib/$abi/libcaption-rbt3.so"
 done
 
 for library in "$work"/lib/*/*.so; do

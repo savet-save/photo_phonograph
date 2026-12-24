@@ -22,7 +22,7 @@ jobs:
         uses: android-actions/setup-android@v4.0.4
       - name: Build and test
         run: |
-          sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
+          sdkmanager 'platforms;android-36' 'build-tools;36.0.0' 'ndk;27.2.12479018' 'cmake;3.22.1'
           bash ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:bundleRelease
       - name: Validate native library and APK alignment
         run: |
@@ -57,7 +57,7 @@ jobs:
         uses: android-actions/setup-android@v4.0.4
       - name: Build instrumentation APKs
         run: |
-          sdkmanager 'platforms;android-36'
+          sdkmanager 'platforms;android-36' 'ndk;27.2.12479018' 'cmake;3.22.1'
           bash ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest
       - name: Enable KVM access
         run: |

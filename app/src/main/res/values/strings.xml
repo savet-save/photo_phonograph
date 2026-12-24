@@ -51,6 +51,11 @@
     <string name="cancel">取消</string>
     <string name="cannot_read_recording">录音无法读取</string>
     <string name="caption_gesture_help">拖动字幕或边缘</string>
+    <string name="caption_number_arabic">阿拉伯数字（70）</string>
+    <string name="caption_number_chinese">中文数字（七十）</string>
+    <string name="caption_number_current">尺寸数字写法 · %1$s</string>
+    <string name="caption_number_help">适用于「长70／长七十」，在新转写或重新转写时生效。</string>
+    <string name="caption_number_style">尺寸数字写法</string>
     <string name="caption_text_hint">输入照片字幕</string>
     <string name="caption_title_hint">字幕标题（选填）</string>
     <string name="caption_unreadable_audio_playable">字幕无法读取，录音仍可播放</string>
@@ -140,7 +145,7 @@
     <string name="max_tracks_saved">最多保存 4 条音轨</string>
     <string name="microphone_permission_record">开启麦克风权限后可以录音</string>
     <string name="missing_description_fields">缺少必需描述字段</string>
-    <string name="model_attribution">中文 Zipformer Small CTC · INT8 ONNX\n发布者 csukuangfj · Apache-2.0</string>
+    <string name="model_attribution">中文 Zipformer Small CTC · csukuangfj\n字幕纠错 RBT3 · hfl / geofqiu0\nINT8 ONNX · Apache-2.0</string>
     <string name="model_license">模型来源与许可证</string>
     <string name="more_photo_actions">更多照片操作</string>
     <string name="my_album">我的相册</string>
@@ -252,6 +257,7 @@
     <string name="settings">设置</string>
     <string name="settings_playback">播放</string>
     <string name="settings_storage">存储</string>
+    <string name="settings_transcription">语音转写</string>
     <string name="share_count">分享（%1$d）</string>
     <string name="share_file_failed">无法生成分享文件</string>
     <string name="share_options">分享</string>

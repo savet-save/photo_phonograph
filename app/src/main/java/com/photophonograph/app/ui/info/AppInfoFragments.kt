@@ -25,6 +25,7 @@ import androidx.navigation.fragment.findNavController
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.photophonograph.app.PhotoApp
 import com.photophonograph.app.R
+import com.photophonograph.app.audio.CaptionNumberStyle
 import com.photophonograph.app.audio.DEFAULT_SEEK_SPEED
 import com.photophonograph.app.ui.CameraMode
 import com.photophonograph.app.ui.EditorViewModel
@@ -49,7 +50,8 @@ class SettingsFragment : Fragment() {
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         val page = view as InfoPage
         val context = view.context
-        val cache = (requireActivity().application as PhotoApp).cache
+        val app = requireActivity().application as PhotoApp
+        val cache = app.cache
         val scope = viewLifecycleOwner.lifecycleScope
 
         page.heading(context.getString(R.string.settings_playback))
@@ -71,6 +73,28 @@ class SettingsFragment : Fragment() {
                     dialog.dismiss()
                 }
                 .setNegativeButton(context.getString(R.string.cancel), null)
+                .show()
+        }
+
+        page.heading(context.getString(R.string.settings_transcription), topMargin = 28)
+        fun numberStyleTitle() = context.getString(R.string.caption_number_current, context.getString(app.captionNumberStyle.label))
+        val numberStyle = context.actionButton(numberStyleTitle()) {}.apply { id = R.id.caption_number_style }
+        page.body.addView(
+            context.label(context.getString(R.string.caption_number_help), 14f, mutedColor),
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = context.dp(8) },
+        )
+        page.body.addView(numberStyle, LinearLayout.LayoutParams(-2, -2).apply { topMargin = context.dp(12) })
+        numberStyle.setOnClickListener {
+            val choices = CaptionNumberStyle.entries
+            MaterialAlertDialogBuilder(context)
+                .setTitle(R.string.caption_number_style)
+                .setSingleChoiceItems(choices.map { context.getString(it.label) }.toTypedArray(),
+                    choices.indexOf(app.captionNumberStyle)) { dialog, index ->
+                    app.captionNumberStyle = choices[index]
+                    numberStyle.text = numberStyleTitle()
+                    dialog.dismiss()
+                }
+                .setNegativeButton(R.string.cancel, null)
                 .show()
         }
 
@@ -215,11 +239,17 @@ class AboutFragment : Fragment() {
 
     private fun showModelLicense() {
         val context = requireContext()
-        val notice = context.assets.open("licenses/zipformer-small-ctc-zh-int8.txt").bufferedReader().use { it.readText() }
-        val license = context.assets.open("licenses/sherpa-onnx.txt").bufferedReader().use { it.readText() }
+        val notices = listOf(
+            "zipformer-small-ctc-zh-int8.txt",
+            "rbt3-int8.txt",
+            "sherpa-onnx.txt",
+            "rbt3-onnxruntime-headers.txt",
+        ).map { name ->
+            context.assets.open("licenses/$name").bufferedReader().use { it.readText().trim() }
+        }
         MaterialAlertDialogBuilder(context)
             .setTitle(context.getString(R.string.model_license))
-            .setMessage(notice.trimEnd() + "\n\n" + license.trim())
+            .setMessage(notices.joinToString("\n\n"))
             .setPositiveButton(context.getString(R.string.close), null)
             .show()
             .findViewById<TextView>(android.R.id.message)?.setTextIsSelectable(true)

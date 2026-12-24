@@ -98,7 +98,7 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4.0.4
       - name: Install Android platform and build tools
-        run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
+        run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0' 'ndk;27.2.12479018' 'cmake;3.22.1'
       - name: Build signed APK and AAB
         env:
           NATIVE_KEYSTORE_BASE64: ${{ secrets.NATIVE_KEYSTORE_BASE64 }}

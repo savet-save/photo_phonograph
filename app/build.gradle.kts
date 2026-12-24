@@ -32,7 +32,7 @@ if (hasReleaseSigning) {
 
 val speechDependencies = layout.buildDirectory.dir("speech-dependencies")
 val releaseApkSuffixes = mapOf("arm64-v8a" to "armv8", "armeabi-v7a" to "armv7")
-val modelAssets = speechDependencies.map { it.dir("assets") }
+val modelAssets = speechDependencies.map { it.dir("zipformer-assets") }
 val testAssets = speechDependencies.map { it.dir("test-assets") }
 val modelBase = "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-small-ctc-zh-int8-2025-04-01/resolve/763e4e5169ede1a08c65ee03b20ee6adb797ad0a"
 
@@ -89,6 +89,7 @@ val prepareSpeechTest = tasks.register("prepareSpeechTest") {
 android {
     namespace = "com.photophonograph.app"
     compileSdk = 36
+    ndkVersion = libs.versions.ndk.get()
 
     defaultConfig {
         applicationId = "com.photophonograph.app"
@@ -170,6 +171,7 @@ tasks.matching {
 
 dependencies {
     implementation(project(":sherpa-onnx"))
+    implementation(project(":rbt3"))
     implementation("androidx.activity:activity-ktx:1.10.1")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.3")
     implementation(libs.androidx.lifecycle.viewmodel.ktx)

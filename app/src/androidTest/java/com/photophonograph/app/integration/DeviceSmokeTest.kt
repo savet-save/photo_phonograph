@@ -615,8 +615,8 @@ class DeviceSmokeTest {
                 screen.onActivity { activity ->
                     for ((label, enabled) in listOf(R.string.undo_caption to canUndo, R.string.redo_caption to canRedo)) {
                         val button = activity.captionControl(label)
-                        assertEquals(enabled, button.isEnabled)
-                        assertEquals(enabled, button.alpha == 1f)
+                        assertEquals("${button.contentDescription} enabled", enabled, button.isEnabled)
+                        assertEquals("${button.contentDescription} opacity", enabled, button.alpha == 1f)
                     }
                 }
             }
@@ -656,8 +656,8 @@ class DeviceSmokeTest {
             fun checkSelection(firstSelected: Boolean, secondSelected: Boolean) {
                 screen.onActivity {
                     val root = it.window.decorView
-                    assertEquals(firstSelected, (root.findText(first.text)?.parent as View).isSelected)
-                    assertEquals(secondSelected, (root.findText(second.text)?.parent as View).isSelected)
+                    assertEquals("First caption selection", firstSelected, (root.findText(first.text)?.parent as View).isSelected)
+                    assertEquals("Second caption selection", secondSelected, (root.findText(second.text)?.parent as View).isSelected)
                 }
             }
             fun finishPlayback(track: Int) {
@@ -682,6 +682,7 @@ class DeviceSmokeTest {
             play()
             clickDialogButton("选择播放音轨", "1. ${first.title}", "2. ${second.title}")
             untilPlaybackStarts(screen)
+            untilPhotoFocused(screen)
             tapCaption(captionArea(screen, first.text))
             checkSelection(true, false)
             screen.onActivity {
@@ -709,6 +710,8 @@ class DeviceSmokeTest {
             clickDialogButton("选择播放音轨", "2. ${second.title}", "1. ${first.title}", click = false)
             instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
             untilDisplayed(screen, second.text)
+            // The caption is visible behind the bottom sheet even before it releases input focus.
+            untilPhotoFocused(screen)
             tapCaption(captionArea(screen, second.text))
             checkSelection(false, true)
             play()
@@ -1503,7 +1506,7 @@ class DeviceSmokeTest {
         }
     }
 
-    private fun enterCaptionEdit(screen: ActivityScenario<MainActivity>, text: String? = null): Rect {
+    private fun untilPhotoFocused(screen: ActivityScenario<MainActivity>) {
         val deadline = SystemClock.elapsedRealtime() + 5_000
         var focused = false
         do {
@@ -1512,6 +1515,10 @@ class DeviceSmokeTest {
             SystemClock.sleep(50)
         } while (SystemClock.elapsedRealtime() < deadline)
         assertTrue("The photo window must have focus before a caption gesture", focused)
+    }
+
+    private fun enterCaptionEdit(screen: ActivityScenario<MainActivity>, text: String? = null): Rect {
+        untilPhotoFocused(screen)
         val area = captionArea(screen, text)
         val down = SystemClock.uptimeMillis()
         sendTouch(down, MotionEvent.ACTION_DOWN, area.exactCenterY(), area.exactCenterX())

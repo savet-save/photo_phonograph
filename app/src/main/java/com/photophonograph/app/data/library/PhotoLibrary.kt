@@ -255,28 +255,41 @@ internal class PhotoLibrary(private val context: Context, private val dao: Libra
     }.also(::enqueue)
 
     suspend fun editTranscript(id: String, trackId: String?, text: String?, title: String) {
-        updateCaption(id, trackId, markEdited = true) { it.copy(text = text ?: it.text, title = title) }
+        updateCaptions(id, setOf(trackId), markEdited = true) { _, caption ->
+            caption.copy(text = text ?: caption.text, title = title)
+        }
     }
 
-    suspend fun saveCaptionBounds(id: String, trackId: String?, bounds: CaptionBounds) {
-        updateCaption(id, trackId, markEdited = false) { it.copy(bounds = bounds) }
+    // A null key identifies the standalone caption. A null value removes only the subtitle.
+    suspend fun saveCaptionEdits(id: String, changes: Map<String?, CaptionBounds?>) {
+        updateCaptions(id, changes.keys, markEdited = changes.containsValue(null)) { trackId, caption ->
+            val bounds = changes.getValue(trackId)
+            if (bounds == null) PhotoCaption(title = caption.title) else caption.copy(bounds = bounds)
+        }
     }
 
-    private suspend fun updateCaption(
-        id: String, trackId: String?, markEdited: Boolean, update: (PhotoCaption) -> PhotoCaption,
+    private suspend fun updateCaptions(
+        id: String, trackIds: Set<String?>, markEdited: Boolean,
+        update: (String?, PhotoCaption) -> PhotoCaption,
     ) {
         onDisk {
             val old = find(id)
-            val track = trackId?.let { old.findTrack(it) }
-            if (track == null && old.hasAudio) throw ResourceIOException(R.string.recording_updated_retry)
-            val previous = track?.caption ?: old.standaloneCaption
-            val caption = update(previous)
-            if (previous == caption) return@onDisk null
             val now = if (markEdited) System.currentTimeMillis() else old.updatedAt
-            val entry = if (track == null) old.copy(storedCaption = caption, updatedAt = now) else {
-                val status = if (markEdited && caption.text != previous.text) TranscriptStatus.EDITED else track.status
-                old.replaceTrack(track.copy(caption = caption, status = status))
-                    .copy(pendingWork = newId(), updatedAt = now)
+            val entry = if (!old.hasAudio && trackIds == setOf(null)) {
+                val caption = update(null, old.standaloneCaption)
+                if (caption == old.standaloneCaption) return@onDisk null
+                old.copy(storedCaption = caption, updatedAt = now)
+            } else {
+                val tracks = old.tracks
+                if (!tracks.map { it.id }.containsAll(trackIds)) throw ResourceIOException(R.string.recording_updated_retry)
+                val edited = tracks.map { track ->
+                    if (track.id !in trackIds) return@map track
+                    val caption = update(track.id, track.caption)
+                    val status = if (caption.text != track.caption.text) TranscriptStatus.EDITED else track.status
+                    track.copy(caption = caption, status = status)
+                }
+                if (edited == tracks) return@onDisk null
+                old.withTracks(edited).copy(pendingWork = newId(), updatedAt = now)
             }
             dao.update(entry)
             entry

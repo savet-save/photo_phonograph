@@ -104,6 +104,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.mapNotNull
+import kotlin.math.abs
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertArrayEquals
@@ -597,7 +598,38 @@ class DeviceSmokeTest {
             untilDisplayed(screen, second.text)
 
             assertEquals(captionArea(screen, first.text), enterCaptionEdit(screen, first.text))
+            fun checkHistory(canUndo: Boolean, canRedo: Boolean) {
+                screen.onActivity { activity ->
+                    for ((label, enabled) in listOf(R.string.undo_caption to canUndo, R.string.redo_caption to canRedo)) {
+                        val button = activity.captionControl(label)
+                        assertEquals(enabled, button.isEnabled)
+                        assertEquals(enabled, button.alpha == 1f)
+                    }
+                }
+            }
+            checkHistory(false, false)
+            val secondArea = captionArea(screen, second.text)
+            tapCaption(secondArea)
+            val handle = captionControlArea(screen, R.string.rotate_caption)
+            assertTrue(abs(handle.centerY() - secondArea.bottom) < handle.height())
+            moveCaptionTouch(handle.exactCenterX(), handle.exactCenterY(), -handle.width().toFloat(), handle.height().toFloat())
+            checkHistory(true, false)
+            screen.onActivity {
+                val box = it.window.decorView.findText(second.text)?.parent as View
+                assertTrue(abs(box.rotation) > 1f)
+            }
+            tapCaption(captionControlArea(screen, R.string.undo_caption))
+            checkHistory(false, true)
+            tapCaption(captionArea(screen, first.text))
+            tapCaption(captionControlArea(screen, R.string.delete_caption))
+            untilHidden(screen, first.text)
+            checkHistory(true, false)
+            tapCaption(captionControlArea(screen, R.string.undo_caption))
+            untilDisplayed(screen, first.text)
+            tapCaption(captionControlArea(screen, R.string.redo_caption))
+            untilHidden(screen, first.text)
             screen.onActivity { assertTrue(it.window.decorView.findText("取消")?.performClick() == true) }
+            untilDisplayed(screen, first.text)
             screen.onActivity { assertTrue(it.findViewById<View>(R.id.caption_toggle).performLongClick()) }
             checkCaptionChoice("1. ${first.title}", checked = true)
             checkCaptionChoice("2. ${second.title}", checked = true, toggle = true)
@@ -908,7 +940,7 @@ class DeviceSmokeTest {
         val recordings = (1..2).map { number ->
             val audio = temp.newFile("export-track-$number.m4a")
             app.assets.open(OnboardingPhoto.audioAsset(number)).use { input -> audio.outputStream().use { input.copyTo(it) } }
-            val caption = PhotoCaption("音轨 $number", "第 $number 条录音", CaptionBounds(0.1f, 0.65f, 0.8f, 0.25f))
+            val caption = PhotoCaption("音轨 $number", "第 $number 条录音", CaptionBounds(0.1f, 0.65f, 0.8f, 0.25f, rotation = 90f))
             TrackRecording(AudioTrack("track-$number", number, Audio.durationMs(audio), null, TranscriptStatus.EDITED, caption), audio)
         }
         val draft = (store.import(Uri.fromFile(source), temp.newFolder()) as PhotoStore.Import.Ready).draft
@@ -945,9 +977,10 @@ class DeviceSmokeTest {
                 try {
                     assertTrue(Color.red(frame.getPixel(20, 20)) > 150)
                     assertTrue(Color.blue(frame.getPixel(20, 165)) > 150)
-                    assertTrue(Color.blue(frame.getPixel(260, 165)) < 100)
-                    assertTrue("Caption text is visible over its background", (160..177).any { y ->
-                        (45..100).any { x -> Color.green(frame.getPixel(x, y)) > 170 }
+                    assertTrue(Color.blue(frame.getPixel(260, 165)) > 150)
+                    assertTrue(Color.blue(frame.getPixel(160, 210)) < 100)
+                    assertTrue("Rotated caption text is visible", (15..60).any { y ->
+                        (150..170).any { x -> Color.green(frame.getPixel(x, y)) > 170 }
                     })
                 } finally {
                     frame.recycle()
@@ -1117,7 +1150,7 @@ class DeviceSmokeTest {
         encodeAac(wave.samples, wave.sampleRate, audio)
         val duration = Audio.durationMs(audio)
         val date = 1_700_000_000_000L
-        val bounds = CaptionBounds(0.12f, 0.2f, 0.4f, 0.35f)
+        val bounds = CaptionBounds(0.12f, 0.2f, 0.4f, 0.35f, rotation = -12f)
         val captions = listOf("第 1 条字幕", "覆盖后的字幕", "第三条字幕正文。".repeat(180), "第四条字幕正文。".repeat(180))
         val entry = library.add(draft)
         try {
@@ -1131,7 +1164,7 @@ class DeviceSmokeTest {
             }
             assertTrue(runCatching { library.saveRecording(entry.id, audio, duration, date) }.exceptionOrNull() is IOException)
 
-            library.saveCaptionBounds(entry.id, trackIds[1], bounds)
+            library.saveCaptionEdits(entry.id, mapOf(trackIds[1] to bounds))
             val replacement = library.saveRecording(entry.id, audio, duration, date + 600_000, trackIds[1])
             assertEquals(listOf(1, 2, 3, 4), replacement.tracks.map { it.number })
             val second = replacement.tracks[1]
@@ -1280,6 +1313,29 @@ class DeviceSmokeTest {
                 assertEquals(archived.tracks[0].caption.bounds, moved.tracks[0].caption.bounds)
                 assertEquals(archived.tracks[2].caption.bounds, moved.tracks[2].caption.bounds)
                 assertTrue(checkNotNull(moved.tracks[1].caption.bounds).left > bounds.left)
+
+                enterCaptionEdit(screen, captions[1])
+                tapCaption(captionControlArea(screen, R.string.rotate_caption))
+                tapCaption(captionArea(screen, captions[0]))
+                tapCaption(captionControlArea(screen, R.string.delete_caption))
+                untilHidden(screen, captions[0])
+                screen.onActivity { assertTrue(it.window.decorView.findText("完成")?.performClick() == true) }
+                val edited = withTimeout(5_000) {
+                    library.photos.mapNotNull { photos ->
+                        photos.firstOrNull { it.id == entry.id && it.tracks[0].caption.text.isEmpty() }
+                    }.first()
+                }
+                assertEquals(moved.tracks.map { it.id }, edited.tracks.map { it.id })
+                assertEquals(moved.tracks[0].caption.title, edited.tracks[0].caption.title)
+                assertEquals(bounds.rotation + 15f, checkNotNull(edited.tracks[1].caption.bounds).rotation, 0.01f)
+                assertEquals(moved.tracks[2].caption, edited.tracks[2].caption)
+                screen.recreate()
+                untilDisplayed(screen, captions[1])
+                untilHidden(screen, captions[0])
+                screen.onActivity {
+                    val box = it.window.decorView.findText(captions[1])?.parent as View
+                    assertEquals(bounds.rotation + 15f, box.rotation, 0.01f)
+                }
                 setCaptions(screen, false)
                 captions.forEach { untilHidden(screen, it) }
 
@@ -1320,7 +1376,7 @@ class DeviceSmokeTest {
                 assertEquals(initialArea, enterCaptionEdit(screen))
                 screen.onActivity { assertTrue(it.window.decorView.findText("取消")?.performClick() == true) }
 
-                library.saveCaptionBounds(photo.id, null, original)
+                library.saveCaptionEdits(photo.id, mapOf(null to original))
                 library.editTranscript(photo.id, null, text, "")
                 untilDisplayed(screen, text)
                 val area = captionArea(screen)
@@ -1329,7 +1385,9 @@ class DeviceSmokeTest {
                 val distance = minOf(edit.width(), edit.height()) * 0.16f
                 moveCaptionTouch(edit.exactCenterX(), edit.exactCenterY(), distance, distance)
                 val moved = captionArea(screen)
-                moveCaptionTouch(moved.right - 8f, moved.bottom - 8f, -distance, -distance)
+                moveCaptionTouch(moved.right - 8f, moved.exactCenterY(), -distance, 0f)
+                val narrower = captionArea(screen)
+                moveCaptionTouch(narrower.exactCenterX(), narrower.bottom - 8f, 0f, -distance)
                 screen.onActivity { assertTrue(it.window.decorView.findText("完成")?.performClick() == true) }
                 val saved = withTimeout(5_000) {
                     library.photos.mapNotNull { photos ->
@@ -1386,7 +1444,7 @@ class DeviceSmokeTest {
         sendTouch(down, MotionEvent.ACTION_DOWN, area.exactCenterY(), area.exactCenterX())
         SystemClock.sleep(1_100)
         sendTouch(down, MotionEvent.ACTION_UP, area.exactCenterY(), area.exactCenterX())
-        untilDisplayed(screen, "拖动字幕或边缘")
+        untilDisplayed(screen, instrumentation.targetContext.getString(R.string.caption_gesture_help))
         return captionArea(screen, text)
     }
 
@@ -1399,6 +1457,20 @@ class DeviceSmokeTest {
         }
         return bounds
     }
+
+    private fun MainActivity.captionControl(label: Int): View {
+        val matches = arrayListOf<View>()
+        window.decorView.findViewsWithText(matches, getString(label), View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION)
+        return matches.single { it.isShown }
+    }
+
+    private fun captionControlArea(screen: ActivityScenario<MainActivity>, label: Int): Rect {
+        val area = Rect()
+        screen.onActivity { assertTrue(it.captionControl(label).getGlobalVisibleRect(area)) }
+        return area
+    }
+
+    private fun tapCaption(area: Rect) = moveCaptionTouch(area.exactCenterX(), area.exactCenterY(), 0f, 0f)
 
     private fun moveCaptionTouch(x: Float, y: Float, dx: Float, dy: Float) {
         val down = SystemClock.uptimeMillis()

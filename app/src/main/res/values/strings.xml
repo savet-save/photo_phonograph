@@ -57,7 +57,7 @@
     <string name="camera_wide_failed">无法启用超广角，可点击「系统广角」拍摄</string>
     <string name="cancel">取消</string>
     <string name="cannot_read_recording">录音无法读取</string>
-    <string name="caption_gesture_help">拖动字幕或边缘</string>
+    <string name="caption_gesture_help">点按切换，拖动调整</string>
     <string name="caption_number_arabic">阿拉伯数字（70）</string>
     <string name="caption_number_chinese">中文数字（七十）</string>
     <string name="caption_number_current">尺寸数字写法 · %1$s</string>
@@ -174,7 +174,7 @@
     <string name="not_selected">未选中</string>
     <string name="offer_summary">%1$d 张照片 · 约 %2$s</string>
     <string name="offline_transcription_model">离线转写模型</string>
-    <string name="onboarding_caption_move_text">长按照片上的字幕一秒。拖动字幕框可以移动，拖动边缘可以调整大小。</string>
+    <string name="onboarding_caption_move_text">长按字幕一秒进入编辑。点按切换字幕，拖动字幕框移动，拖动边缘调整大小。右下角可旋转，右上角可删除字幕。点「完成」保存。</string>
     <string name="onboarding_caption_move_title">移动和调整字幕</string>
     <string name="onboarding_caption_selection_text">长按功能区的「字幕」按钮，勾选要显示的字幕。点「完成」保存。</string>
     <string name="onboarding_filename">新手引导.png</string>
@@ -244,7 +244,10 @@
     <string name="save">保存</string>
     <string name="save_as_file">另存为文件</string>
     <string name="save_audio_caption_validation_failed">保存时录音和字幕校验失败</string>
-    <string name="save_caption_position_failed">无法保存字幕位置</string>
+    <string name="delete_caption">删除字幕</string>
+    <string name="rotate_caption">拖动旋转字幕，点按顺时针旋转 15 度</string>
+    <string name="undo_caption">撤销</string>
+    <string name="redo_caption">恢复</string>
     <string name="save_captions_failed">无法保存字幕</string>
     <string name="save_onboarding_state_failed">无法保存引导照片状态</string>
     <string name="save_recording_failed">无法保存录音</string>

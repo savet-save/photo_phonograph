@@ -252,8 +252,8 @@ internal class EditorViewModel(application: Application) : AndroidViewModel(appl
         library.editTranscript(id, trackId, text, title)
     }
 
-    fun saveCaptionBounds(id: String, trackId: String?, bounds: CaptionBounds) = action(app.getString(R.string.save_caption_position_failed)) {
-        library.saveCaptionBounds(id, trackId, bounds)
+    fun saveCaptionEdits(id: String, changes: Map<String?, CaptionBounds?>) = action(app.getString(R.string.save_captions_failed)) {
+        library.saveCaptionEdits(id, changes)
     }
 
     fun retryTranscription(id: String, trackId: String) = action(app.getString(R.string.retry_transcript_failed)) {

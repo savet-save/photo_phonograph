@@ -79,7 +79,6 @@ internal class ViewerPlaybackState : ViewModel() {
 }
 
 class PhotoViewerFragment : Fragment() {
-    private data class CaptionEdit(val box: CaptionBox, val photoId: String, val trackId: String?)
 
     private val model: EditorViewModel by activityViewModels()
     private val retainedPlayback: ViewerPlaybackState by viewModels()
@@ -90,7 +89,7 @@ class PhotoViewerFragment : Fragment() {
     private var fastForward: FastForward? = null
     private var pageCallback: ViewPager2.OnPageChangeCallback? = null
     private var activeTrackId: String? = null
-    private var captionEdit: CaptionEdit? = null
+    private var captionEdit: CaptionEditor? = null
     private var closeCaptionOnBack: OnBackPressedCallback? = null
     private var captionSelection: PopupWindow? = null
 
@@ -189,6 +188,8 @@ class PhotoViewerFragment : Fragment() {
             val photo = selected ?: return@setOnLongClickListener false
             showCaptionSelection(photo, ui, adapter)
         }
+        ui.undoCaption.setOnClickListener { captionEdit?.undo() }
+        ui.redoCaption.setOnClickListener { captionEdit?.redo() }
         ui.cancelCaptionEdit.setOnClickListener { finishCaptionEdit(save = false) }
         ui.saveCaptionEdit.setOnClickListener { finishCaptionEdit(save = true) }
         closeCaptionOnBack = object : OnBackPressedCallback(false) {
@@ -277,7 +278,7 @@ class PhotoViewerFragment : Fragment() {
             }
         }
         captionEdit?.let {
-            if (photo == null || it.photoId != photo.id || !photo.hasCaption(it.trackId)) {
+            if (photo == null || it.photoId != photo.id || !it.isValidFor(photo)) {
                 finishCaptionEdit(save = false)
             }
         }
@@ -408,19 +409,21 @@ class PhotoViewerFragment : Fragment() {
         host.requestRecording(id, overwriteId)
     }
 
-    private fun beginCaptionEdit(photoId: String, trackId: String?, box: CaptionBox) {
+    private fun beginCaptionEdit(photoId: String, trackId: String?, page: PhotoPageView) {
         selected?.takeIf { it.id == photoId && it.hasCaption(trackId) } ?: return
-        if (captionEdit != null || model.recordingState.value != null || !box.beginEdit()) return
+        if (captionEdit != null || model.recordingState.value != null) return
+        val ui = view as? ViewerView ?: return
+        captionEdit = page.beginEdit(photoId, trackId, ui::showCaptionHistory) ?: return
         finishFastForward(commit = false, allowResume = false)
         player?.pause()
-        captionEdit = CaptionEdit(box, photoId, trackId)
         render()
     }
 
     private fun finishCaptionEdit(save: Boolean) {
         val edit = captionEdit ?: return
         captionEdit = null
-        edit.box.finishEdit(save)?.let { model.saveCaptionBounds(edit.photoId, edit.trackId, it) }
+        val changes = edit.finish()
+        if (save && changes.isNotEmpty()) model.saveCaptionEdits(edit.photoId, changes)
         render()
     }
 
@@ -707,7 +710,7 @@ class PhotoViewerFragment : Fragment() {
         pausedPlayback = null
         val ui = view as? ViewerView
         captionSelection?.dismiss()
-        captionEdit?.box?.finishEdit(save = false)
+        captionEdit?.finish()
         captionEdit = null
         closeCaptionOnBack = null
         pageCallback?.let { ui?.pager?.unregisterOnPageChangeCallback(it) }
@@ -766,6 +769,8 @@ internal class ViewerView(context: Context) : FrameLayout(context) {
         size = FloatingActionButton.SIZE_NORMAL
     }
     val play = FloatingPlayback(context)
+    val undoCaption = context.iconButton(R.drawable.ic_undo, context.getString(R.string.undo_caption), inkColor, Color.TRANSPARENT) {}
+    val redoCaption = context.iconButton(R.drawable.ic_redo, context.getString(R.string.redo_caption), inkColor, Color.TRANSPARENT) {}
     val cancelCaptionEdit = context.actionButton(context.getString(R.string.cancel)) {}
     val saveCaptionEdit = context.actionButton(context.getString(R.string.done)) {}
     private val regularControls = if (landscape) sideControls() else toolbar()
@@ -807,11 +812,23 @@ internal class ViewerView(context: Context) : FrameLayout(context) {
         editControls.isVisible = editing
     }
 
+    fun showCaptionHistory(canUndo: Boolean, canRedo: Boolean) {
+        undoCaption.isEnabled = canUndo
+        redoCaption.isEnabled = canRedo
+        undoCaption.alpha = if (canUndo) 1f else 0.3f
+        redoCaption.alpha = if (canRedo) 1f else 0.3f
+    }
+
     private fun captionControls() = LinearLayout(context).apply {
         orientation = if (landscape) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER
         setPadding(context.dp(4), context.dp(3), context.dp(4), context.dp(3))
         val instructions = context.label(context.getString(R.string.caption_gesture_help), 14f).apply { gravity = Gravity.CENTER }
+        val history = LinearLayout(context).apply {
+            addView(undoCaption, LinearLayout.LayoutParams(target, target))
+            addView(redoCaption, LinearLayout.LayoutParams(target, target))
+        }
+        addView(history, LinearLayout.LayoutParams(-2, target))
         addView(cancelCaptionEdit, LinearLayout.LayoutParams(-2, target))
         if (landscape) addView(instructions, LinearLayout.LayoutParams(-1, target))
         else addView(instructions, LinearLayout.LayoutParams(0, target, 1f))

@@ -29,7 +29,7 @@ internal class PhotoPagerAdapter(
     private val scope: CoroutineScope,
     private var captionVisibility: CaptionVisibility,
     private val hiddenCaptionNumbers: (String) -> Set<Int>,
-    private val editCaption: (String, String?, CaptionBox) -> Unit,
+    private val editCaption: (String, String?, PhotoPageView) -> Unit,
     private var captionsRevealed: Boolean = true,
 ) : ListAdapter<LibraryPhoto, PhotoPagerAdapter.Page>(PhotoDiff) {
     private data class CaptionPreview(val photoId: String, val hidden: Set<Int>)
@@ -66,7 +66,7 @@ internal class PhotoPagerAdapter(
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) = Page(PhotoPageView(parent.context).apply {
         layoutParams = ViewGroup.LayoutParams(-1, -1)
     }).also { page ->
-        page.view.onEditCaption = { trackId, box -> page.entry?.let { editCaption(it.id, trackId, box) } }
+        page.view.onEditCaption = { trackId -> page.entry?.let { editCaption(it.id, trackId, page.view) } }
     }
 
     override fun onBindViewHolder(holder: Page, position: Int) {
@@ -142,7 +142,8 @@ internal class PhotoPagerAdapter(
 
 internal class PhotoPageView(context: Context) : FrameLayout(context) {
     val photo = ZoomPhotoView(context)
-    var onEditCaption: (String?, CaptionBox) -> Unit = { _, _ -> }
+    var onEditCaption: (String?) -> Unit = {}
+    var editor: CaptionEditor? = null
     private var boxes = emptyMap<String?, CaptionBox>()
     private val captionGap = context.dp(6)
     private var bitmap: Bitmap? = null
@@ -164,7 +165,10 @@ internal class PhotoPageView(context: Context) : FrameLayout(context) {
         (boxes.keys - visible.keys).forEach { trackId -> removeView(boxes.getValue(trackId)) }
         boxes = visible.mapValues { (trackId, caption) ->
             val box = boxes[trackId] ?: CaptionBox(context).also {
-                it.onEdit = { onEditCaption(trackId, it) }
+                it.onEdit = {
+                    val active = editor
+                    if (active == null) onEditCaption(trackId) else active.select(it)
+                }
                 it.alpha = if (captionsRevealed) 1f else 0f
                 addView(it, LayoutParams(0, -2, Gravity.TOP or Gravity.LEFT))
             }
@@ -182,18 +186,24 @@ internal class PhotoPageView(context: Context) : FrameLayout(context) {
         }
     }
 
+    fun beginEdit(photoId: String, trackId: String?, historyChanged: (Boolean, Boolean) -> Unit): CaptionEditor? {
+        val visible = boxes.filterValues { it.isShown && it.width > 0 && it.height > 0 }
+        val first = visible[trackId] ?: return null
+        return CaptionEditor(this, photoId, visible, first, historyChanged).also { editor = it }
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        boxes.values.forEach { if (it.isVisible) it.fitRotation() }
+        editor?.positionHandles()
+    }
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val width = MeasureSpec.getSize(widthMeasureSpec)
         val height = MeasureSpec.getSize(heightMeasureSpec)
-        val editing = boxes.values.firstOrNull(CaptionBox::isEditing)
-        if (editing != null) {
-            // Keep neighboring captions in place while the user drags the selected one.
-            editing.place(bitmap, width, height)
-            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
-            return
-        }
         boxes.values.forEach { it.place(bitmap, width, height) }
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        if (editor != null) return
 
         val visible = boxes.values.filter { it.isVisible }.sortedByDescending(CaptionBox::hasSavedBounds)
         if (visible.size < 2 || positionCaptions(visible)) return
@@ -204,11 +214,12 @@ internal class PhotoPageView(context: Context) : FrameLayout(context) {
         val maxHeight = ((areaHeight - gap * (visible.size - 1)) / visible.size).coerceAtLeast(1)
         visible.forEach { it.limitDisplayHeight(maxHeight) }
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
-        val stackedHeight = visible.sumOf { it.measuredHeight } + gap * (visible.size - 1)
-        var top = visible.minOf { it.measuredFrame().top }.coerceAtMost((areaHeight - stackedHeight).coerceAtLeast(0))
-        visible.forEach { box ->
+        val frames = visible.map { it.measuredFrame() }
+        val stackedHeight = frames.sumOf { it.height() } + gap * (visible.size - 1)
+        var top = frames.minOf { it.top }.coerceAtMost((areaHeight - stackedHeight).coerceAtLeast(0))
+        visible.zip(frames).forEach { (box, rect) ->
             box.positionAt(top)
-            top += box.measuredHeight + gap
+            top += rect.height() + gap
         }
     }
 

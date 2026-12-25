@@ -7,6 +7,7 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
+import android.media.MediaCodecList
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
@@ -64,9 +65,8 @@ internal object PhotoVideo {
             setInteger(MediaFormat.KEY_FRAME_RATE, FRAME_RATE)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
         }
-        val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        val encoder = configureEncoder(format)
         try {
-            encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             val input = encoder.createInputSurface()
             try {
                 encoder.start()
@@ -86,6 +86,27 @@ internal object PhotoVideo {
         } finally {
             encoder.release()
         }
+    }
+
+    private fun configureEncoder(format: MediaFormat): MediaCodec {
+        // Some vendor AVC encoders reject surface input even for a supported frame size.
+        val mime = MediaFormat.MIMETYPE_VIDEO_AVC
+        var rejected: IllegalArgumentException? = null
+        for (info in MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos) {
+            if (!info.isEncoder || mime !in info.supportedTypes) continue
+            val encoder = MediaCodec.createByCodecName(info.name)
+            try {
+                encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                return encoder
+            } catch (error: IllegalArgumentException) {
+                rejected = error
+                encoder.release()
+            } catch (error: Exception) {
+                encoder.release()
+                throw error
+            }
+        }
+        throw rejected ?: java.io.IOException("No AVC encoder available")
     }
 
     private fun writeTracks(
@@ -198,10 +219,15 @@ internal object PhotoVideo {
         val boxHeight = layout.height + 2 * padding
         val x = margin + (areaWidth * (bounds?.left ?: 0f)).coerceIn(0f, areaWidth - width)
         val y = margin + (areaHeight * (bounds?.top ?: 1f)).coerceIn(0f, (areaHeight - boxHeight).coerceAtLeast(0f))
+        canvas.save()
+        val rotation = bounds?.rotation ?: 0f
+        val transform = CaptionTransform.fit(rotation, x - margin, y - margin, width, boxHeight, areaWidth, areaHeight)
+        canvas.translate(transform.dx, transform.dy)
+        canvas.scale(transform.scale, transform.scale, x + width / 2f, y + boxHeight / 2f)
+        canvas.rotate(rotation, x + width / 2f, y + boxHeight / 2f)
         canvas.drawRoundRect(x, y, x + width, y + boxHeight, 8f, 8f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = 0xE8212724.toInt()
         })
-        canvas.save()
         canvas.translate(x + padding, y + padding)
         layout.draw(canvas)
         canvas.restore()

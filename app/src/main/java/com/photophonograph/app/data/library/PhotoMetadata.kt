@@ -6,8 +6,9 @@ import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal data class CaptionBounds(val left: Float, val top: Float, val width: Float, val height: Float) {
+internal data class CaptionBounds(val left: Float, val top: Float, val width: Float, val height: Float, val rotation: Float = 0f) {
     fun toJson() = JSONObject().put("left", left).put("top", top).put("width", width).put("height", height)
+        .apply { if (rotation != 0f) put("rotation", rotation) }
 
     companion object {
         fun fromJson(json: JSONObject?): CaptionBounds? {
@@ -19,7 +20,8 @@ internal data class CaptionBounds(val left: Float, val top: Float, val width: Fl
             if (left !in 0f..1f || top !in 0f..1f || width !in 0f..1f || height !in 0f..1f ||
                 width == 0f || height == 0f
             ) return null
-            return CaptionBounds(left, top, width, height)
+            val rotation = json.optDouble("rotation", 0.0).toFloat().takeIf(Float::isFinite) ?: 0f
+            return CaptionBounds(left, top, width, height, rotation % 360f)
         }
     }
 }

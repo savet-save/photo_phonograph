@@ -50,7 +50,7 @@ GitHub Actions 检查所有打包的原生库、APK 和 AAB 的对齐，并在 A
 
 v1 的归档为一段连续的 ZIP，采用 DEFLATE 编码，内部包含 `audio.m4a`、`transcript.json` 和 `manifest.json`。音频为单声道 AAC-LC。JSON 使用 UTF-8，字幕字段为 `text`，同时记录语言、叠加位置、音频时长和转写状态。清单可包含 `photoTakenAt` 和 `recordedAt`，分别表示拍摄时间与录音开始时间，单位为 Unix 毫秒。
 
-v2 支持编号 1–4 的音轨。1 号音轨使用 `audio.m4a`，2–4 号使用 `audio-2.m4a` 等名称。字幕和清单的 `tracks` 对象用音轨编号作为键，记录各音轨的字幕和录音信息。字幕可带 `title` 和 `bounds`，其中位置和尺寸以查看区域的比例保存。单条 1 号音轨通常仍以 v1 导出，标题和位置作为字幕 JSON 的可选字段。
+v2 支持编号 1–4 的音轨。1 号音轨使用 `audio.m4a`，2–4 号使用 `audio-2.m4a` 等名称。字幕和清单的 `tracks` 对象用音轨编号作为键，记录各音轨的字幕和录音信息。字幕可带 `title` 和 `bounds`，其中位置和尺寸以查看区域的比例保存，`bounds.rotation` 以度为单位记录顺时针旋转角度，缺省为 0。单条 1 号音轨通常仍以 v1 导出，标题和位置作为字幕 JSON 的可选字段。
 
 ### 固定定位区
 

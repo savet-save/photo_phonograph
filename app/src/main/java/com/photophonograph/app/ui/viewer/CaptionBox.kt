@@ -18,14 +18,24 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.isVisible
 import com.photophonograph.app.R
 import com.photophonograph.app.data.library.CaptionBounds
+import com.photophonograph.app.data.photo.CaptionTransform
 import com.photophonograph.app.ui.common.dp
 import com.photophonograph.app.ui.common.label
 import com.photophonograph.app.ui.common.rounded
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlin.math.roundToInt
 
 internal class CaptionBox(context: Context) : FrameLayout(context) {
     var onEdit: () -> Unit = {}
+    var onChange: (CaptionBounds) -> Unit = {}
+    var selectedForEdit = false
+        set(value) {
+            field = value
+            translationZ = if (value) context.dp(2).toFloat() else 0f
+            invalidate()
+        }
 
     private val body = context.label("", 16f, Color.WHITE).apply {
         setLineSpacing(context.dp(4).toFloat(), 1.16f)
@@ -45,9 +55,18 @@ internal class CaptionBox(context: Context) : FrameLayout(context) {
     private var areaWidth = 0
     var areaHeight = 0
         private set
+    private var placedTop: Int? = null
     private var displayHeightLimit = Int.MAX_VALUE
-    private var edit: EditSession? = null
-    val isEditing get() = edit != null
+    private var initialBounds: CaptionBounds? = null
+    private var initialTransform: CaptionTransform? = null
+    var draft: CaptionBounds? = null
+        set(value) {
+            field = value
+            requestLayout()
+        }
+    var deleted = false
+    private var moved = false
+    private var startBounds: CaptionBounds? = null
     val hasSavedBounds get() = savedBounds != null
     private var startX = 0f
     private var startY = 0f
@@ -75,13 +94,14 @@ internal class CaptionBox(context: Context) : FrameLayout(context) {
     }
 
     fun place(bitmap: Bitmap?, width: Int, height: Int) {
+        placedTop = null
         limitDisplayHeight(Int.MAX_VALUE)
         areaWidth = width - 2 * gutter
         areaHeight = height - gutter - context.dp(76)
-        isVisible = bitmap != null && captionsEnabled && body.text.isNotBlank() && areaWidth > 0 && areaHeight > 0
+        isVisible = !deleted && bitmap != null && captionsEnabled && body.text.isNotBlank() && areaWidth > 0 && areaHeight > 0
         if (!isVisible || bitmap == null) return
-        val editing = edit
-        val stored = editing?.bounds ?: savedBounds
+        val stored = draft ?: savedBounds
+        rotation = stored?.rotation ?: 0f
         val previousHeight = frame.height()
         if (stored == null) {
             val scale = minOf(width.toFloat() / bitmap.width, height.toFloat() / bitmap.height)
@@ -93,15 +113,15 @@ internal class CaptionBox(context: Context) : FrameLayout(context) {
         } else {
             fitFrame((stored.left * areaWidth).roundToInt(), (stored.top * areaHeight).roundToInt(),
                 (stored.width * areaWidth).roundToInt(), (stored.height * areaHeight).roundToInt(),
-                minimumHeight = if (editing == null) minHeight() else 1)
+                minimumHeight = if (draft == null) minHeight() else 1)
         }
         if (frame.height() != previousHeight) forceLayout()
         (layoutParams as LayoutParams).apply {
             this.width = frame.width()
-            this.height = if (editing == null) -2 else frame.height()
+            this.height = if (draft == null) -2 else frame.height()
             leftMargin = frame.left + gutter
+            topMargin = frame.top + gutter
         }
-        positionAt(frame.top)
     }
 
     fun limitDisplayHeight(height: Int) {
@@ -110,37 +130,54 @@ internal class CaptionBox(context: Context) : FrameLayout(context) {
         forceLayout()
     }
 
-    fun measuredFrame() = Rect(frame.left, frame.top, frame.right, frame.top + measuredHeight)
+    private fun transform() = CaptionTransform.fit(rotation, frame.left.toFloat(), frame.top.toFloat(),
+        measuredWidth.toFloat(), measuredHeight.toFloat(), areaWidth.toFloat(), minOf(areaHeight, displayHeightLimit).toFloat())
+
+    // Collision detection and stacking use the displayed footprint, including the rotated corners.
+    fun measuredFrame(): Rect {
+        if (rotation == 0f) return Rect(frame.left, frame.top, frame.right, frame.top + measuredHeight)
+        val fit = transform()
+        val left = (frame.exactCenterX() + fit.dx - fit.width / 2f).roundToInt()
+        val top = (frame.top + measuredHeight / 2f + fit.dy - fit.height / 2f).roundToInt()
+        return Rect(left, top, left + fit.width.roundToInt(), top + fit.height.roundToInt())
+    }
 
     fun positionAt(top: Int) {
-        frame.offsetTo(frame.left, top)
-        (layoutParams as LayoutParams).topMargin = top + gutter
+        val y = (frame.top + top - measuredFrame().top).coerceIn(0, areaHeight - measuredHeight)
+        frame.offsetTo(frame.left, y)
+        (layoutParams as LayoutParams).topMargin = y + gutter
+        placedTop = top
     }
 
-    fun beginEdit(): Boolean {
-        if (edit != null || !isShown || frame.isEmpty || height <= 0) return false
-        val heightLimit = frame.height().toFloat() / areaHeight
-        frame.bottom = frame.top + height
-        edit = EditSession(normalizedFrame(), heightLimit)
-        translationZ = context.dp(2).toFloat()
-        stopGesture()
-        requestLayout()
-        invalidate()
-        return true
+    fun fitRotation() {
+        // Keep the multi-caption layout stable on entry, selection changes and undo.
+        val fit = if (draft != null && draft == initialBounds) checkNotNull(initialTransform) else transform()
+        translationX = fit.dx
+        translationY = placedTop?.let { it - frame.top + (fit.height - height) / 2f } ?: fit.dy
+        scaleX = fit.scale
+        scaleY = fit.scale
     }
 
-    fun finishEdit(save: Boolean): CaptionBounds? {
-        val session = edit ?: return null
-        edit = null
-        translationZ = 0f
-        stopGesture()
-        requestLayout()
-        invalidate()
-        val bounds = session.bounds
-        if (!save || bounds == session.initial) return null
-        if (bounds.height != session.initial.height) return bounds
-        return bounds.copy(height = minOf(session.heightLimit, 1f - bounds.top))
+    fun beginEdit(): CaptionBounds {
+        val rect = Rect(frame.left, frame.top, frame.right, frame.top + height)
+        val bounds = normalizedFrame(rect)
+        initialBounds = bounds
+        initialTransform = transform().copy(dx = translationX, dy = translationY)
+        draft = bounds
+        return bounds
     }
+
+    fun endEdit() {
+        onChange = {}
+        selectedForEdit = false
+        deleted = false
+        initialBounds = null
+        initialTransform = null
+        draft = null
+        stopGesture()
+    }
+
+    fun heightLimit() = frame.height().toFloat() / areaHeight
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val contentWidth = (MeasureSpec.getSize(widthMeasureSpec) - body.paddingLeft - body.paddingRight)
@@ -161,13 +198,13 @@ internal class CaptionBox(context: Context) : FrameLayout(context) {
         if (body.maxLines != lines) body.maxLines = lines
         val singleLine = layout.lineCount == 1 && layout.getEllipsisCount(0) == 0
         body.gravity = Gravity.TOP or if (singleLine) Gravity.CENTER_HORIZONTAL else Gravity.START
-        val mode = if (edit == null) MeasureSpec.AT_MOST else MeasureSpec.EXACTLY
+        val mode = if (draft == null) MeasureSpec.AT_MOST else MeasureSpec.EXACTLY
         super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(maxHeight, mode))
     }
 
     override fun dispatchDraw(canvas: Canvas) {
         super.dispatchDraw(canvas)
-        if (edit == null) return
+        if (!selectedForEdit) return
         val right = width - handleInset
         val bottom = height - handleInset
         paint.style = Paint.Style.STROKE
@@ -176,7 +213,6 @@ internal class CaptionBox(context: Context) : FrameLayout(context) {
         paint.style = Paint.Style.FILL
         canvas.drawCircle(right, height / 2f, context.dp(4).toFloat(), paint)
         canvas.drawCircle(width / 2f, bottom, context.dp(4).toFloat(), paint)
-        canvas.drawCircle(right, bottom, context.dp(5).toFloat(), paint)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -184,14 +220,16 @@ internal class CaptionBox(context: Context) : FrameLayout(context) {
             MotionEvent.ACTION_DOWN -> {
                 startX = event.rawX
                 startY = event.rawY
-                if (edit == null) {
+                moved = false
+                if (draft == null) {
                     postDelayed(activateEdit, 1_000L)
                 } else {
+                    if (!selectedForEdit) performClick()
                     startFrame.set(frame)
+                    startBounds = draft
                     val right = event.x >= width - minOf(handleTouch, width / 3)
                     val bottom = event.y >= height - minOf(handleTouch, height / 3)
                     gesture = when {
-                        right && bottom -> Gesture.CORNER
                         right -> Gesture.WIDTH
                         bottom -> Gesture.HEIGHT
                         else -> Gesture.MOVE
@@ -199,18 +237,30 @@ internal class CaptionBox(context: Context) : FrameLayout(context) {
                     parent.requestDisallowInterceptTouchEvent(true)
                 }
             }
-            MotionEvent.ACTION_MOVE -> {
+            MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> {
                 val dx = event.rawX - startX
                 val dy = event.rawY - startY
-                if (maxOf(abs(dx), abs(dy)) > slop) removeCallbacks(activateEdit)
-                gesture?.let { adjust(it, dx.roundToInt(), dy.roundToInt()) }
+                if (maxOf(abs(dx), abs(dy)) > slop) {
+                    moved = true
+                    removeCallbacks(activateEdit)
+                }
+                if (moved) gesture?.let { adjust(it, dx, dy) }
+                if (event.actionMasked == MotionEvent.ACTION_UP) {
+                    if (gesture != null && moved) draft?.let(onChange)
+                    stopGesture()
+                }
             }
-            MotionEvent.ACTION_UP -> {
-                gesture?.let { adjust(it, (event.rawX - startX).roundToInt(), (event.rawY - startY).roundToInt()) }
+            MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> {
+                startBounds?.let { draft = it }
                 stopGesture()
             }
-            MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> stopGesture()
         }
+        return true
+    }
+
+    override fun performClick(): Boolean {
+        super.performClick()
+        requestEdit()
         return true
     }
 
@@ -220,31 +270,40 @@ internal class CaptionBox(context: Context) : FrameLayout(context) {
     }
 
     private fun requestEdit() {
-        if (edit != null || !isShown) return
+        if (selectedForEdit || !isShown) return
+        val entering = draft == null
         onEdit()
-        if (edit != null) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        if (entering && selectedForEdit) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
     }
 
     private fun stopGesture() {
         removeCallbacks(activateEdit)
         if (gesture != null) parent?.requestDisallowInterceptTouchEvent(false)
         gesture = null
+        startBounds = null
     }
 
-    private fun adjust(mode: Gesture, dx: Int, dy: Int) {
-        val session = edit ?: return
+    private fun adjust(mode: Gesture, dx: Float, dy: Float) {
         if (areaWidth <= 0 || areaHeight <= 0) return
         val minimumHeight = minOf(minHeight(), startFrame.height())
         if (mode == Gesture.MOVE) {
-            fitFrame(startFrame.left + dx, startFrame.top + dy, startFrame.width(), startFrame.height(), minimumHeight)
+            fitFrame(startFrame.left + dx.roundToInt(), startFrame.top + dy.roundToInt(),
+                startFrame.width(), startFrame.height(), minimumHeight)
         } else {
-            val width = startFrame.width() + if (mode == Gesture.HEIGHT) 0 else dx
-            val height = startFrame.height() + if (mode == Gesture.WIDTH) 0 else dy
-            fitFrame(startFrame.left, startFrame.top, width.coerceAtMost(areaWidth - startFrame.left),
-                height.coerceAtMost(areaHeight - startFrame.top), minimumHeight)
+            // Project screen motion onto the rotated edges.
+            val angle = Math.toRadians(rotation.toDouble())
+            val c = cos(angle)
+            val s = sin(angle)
+            val dw = if (mode == Gesture.WIDTH) ((dx * c + dy * s) / scaleX).roundToInt() else 0
+            val dh = if (mode == Gesture.HEIGHT) ((dy * c - dx * s) / scaleY).roundToInt() else 0
+            val w = (startFrame.width() + dw).coerceIn(minWidth(), areaWidth)
+            val h = (startFrame.height() + dh).coerceIn(minimumHeight, areaHeight)
+            val shiftX = ((w - startFrame.width()) * (c - 1) - (h - startFrame.height()) * s) / 2
+            val shiftY = ((w - startFrame.width()) * s + (h - startFrame.height()) * (c - 1)) / 2
+            fitFrame(startFrame.left + shiftX.roundToInt(), startFrame.top + shiftY.roundToInt(),
+                w, h, minimumHeight)
         }
-        session.bounds = normalizedFrame()
-        requestLayout()
+        draft = normalizedFrame(frame)
     }
 
     private fun minWidth() = minOf(context.dp(108), areaWidth)
@@ -262,12 +321,10 @@ internal class CaptionBox(context: Context) : FrameLayout(context) {
         frame.set(x, y, x + w, y + h)
     }
 
-    private fun normalizedFrame() = CaptionBounds(
+    private fun normalizedFrame(frame: Rect) = CaptionBounds(
         frame.left.toFloat() / areaWidth, frame.top.toFloat() / areaHeight,
-        frame.width().toFloat() / areaWidth, frame.height().toFloat() / areaHeight,
+        frame.width().toFloat() / areaWidth, frame.height().toFloat() / areaHeight, rotation,
     )
 
-    private class EditSession(val initial: CaptionBounds, val heightLimit: Float, var bounds: CaptionBounds = initial)
-
-    private enum class Gesture { MOVE, WIDTH, HEIGHT, CORNER }
+    private enum class Gesture { MOVE, WIDTH, HEIGHT }
 }

@@ -41,6 +41,8 @@ internal class FloatingPlayback(context: Context) : FrameLayout(context) {
     private val backgroundColor = ContextCompat.getColor(context, R.color.playback_background)
     private val foregroundTint = ColorStateList.valueOf(foregroundColor)
     private var expanded = false
+    val expansion: Float
+        get() = animation?.takeIf { it.isRunning }?.animatedValue as? Float ?: if (expanded) 1f else 0f
     private var playingIcon = false
     private var animation: ValueAnimator? = null
 
@@ -144,29 +146,23 @@ internal class FloatingPlayback(context: Context) : FrameLayout(context) {
             .coerceIn(0f, (trackWidth - pausedTime.width).coerceAtLeast(0).toFloat())
     }
 
-    private fun targetWidth(available: Int): Int {
-        // Reserve space on both sides to keep the centered control clear of the record button.
-        val limit = (available - context.dp(152)).coerceAtLeast(narrowWidth)
-        return minOf(if (expanded) wideWidth else narrowWidth, limit, available)
-    }
-
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val available = (parent as? View)?.width?.takeIf { it > 0 }
-            ?: MeasureSpec.getSize(widthMeasureSpec)
-        val requested = animation?.takeIf { it.isRunning }?.animatedValue as? Int ?: targetWidth(available)
-        val width = minOf(requested, MeasureSpec.getSize(widthMeasureSpec))
-        super.onMeasure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), heightMeasureSpec)
+        val available = MeasureSpec.getSize(widthMeasureSpec)
+        // The expanded bar uses the space before the recording button, with a gap on both sides.
+        val limit = (available - context.dp(16 + 56 + 2 * 12)).coerceAtLeast(narrowWidth)
+        val width = narrowWidth + ((minOf(wideWidth, limit) - narrowWidth) * expansion).roundToInt()
+        super.onMeasure(MeasureSpec.makeMeasureSpec(minOf(width, available), MeasureSpec.EXACTLY), heightMeasureSpec)
     }
 
     private fun animateWidth() {
-        val from = width
+        val from = animation?.animatedValue as? Float ?: if (expanded) 0f else 1f
         animation?.cancel()
-        val available = (parent as? View)?.width ?: 0
-        if (from <= 0 || available <= 0) {
+        if (!isAttachedToWindow || !isLaidOut) {
+            animation = null
             requestLayout()
             return
         }
-        animation = ValueAnimator.ofInt(from, targetWidth(available)).apply {
+        animation = ValueAnimator.ofFloat(from, if (expanded) 1f else 0f).apply {
             duration = 250
             interpolator = DecelerateInterpolator()
             addUpdateListener { requestLayout() }

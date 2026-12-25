@@ -30,12 +30,25 @@ internal class PhotoPagerAdapter(
     private var captionVisibility: CaptionVisibility,
     private val hiddenCaptionNumbers: (String) -> Set<Int>,
     private val editCaption: (String, String?, PhotoPageView) -> Unit,
+    private val selectTrack: (String, String?) -> Unit,
     private var captionsRevealed: Boolean = true,
 ) : ListAdapter<LibraryPhoto, PhotoPagerAdapter.Page>(PhotoDiff) {
     private data class CaptionPreview(val photoId: String, val hidden: Set<Int>)
 
     private val attachedPages = mutableSetOf<Page>()
     private var preview: CaptionPreview? = null
+    private var playbackPhotoId: String? = null
+    private var playbackTrackId: String? = null
+
+    fun showPlaybackTrack(photoId: String?, trackId: String?) {
+        if (photoId == playbackPhotoId && trackId == playbackTrackId) return
+        playbackPhotoId = photoId
+        playbackTrackId = trackId
+        attachedPages.forEach { page ->
+            page.view.selectPlaybackCaption(trackId.takeIf { page.entry?.id == photoId })
+        }
+    }
+
     fun resetZoom(photoId: String) {
         attachedPages.firstOrNull { it.id == photoId }?.view?.photo?.resetZoom()
     }
@@ -66,6 +79,7 @@ internal class PhotoPagerAdapter(
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) = Page(PhotoPageView(parent.context).apply {
         layoutParams = ViewGroup.LayoutParams(-1, -1)
     }).also { page ->
+        page.view.onSelectTrack = { trackId -> page.entry?.let { selectTrack(it.id, trackId) } }
         page.view.onEditCaption = { trackId -> page.entry?.let { editCaption(it.id, trackId, page.view) } }
     }
 
@@ -135,6 +149,7 @@ internal class PhotoPagerAdapter(
             tracks.filterNot { it.number in hidden }.associate { it.id to it.caption }
         }
         page.view.setCaptions(captions, captionVisibility.forPhoto(photo.id) || draft != null)
+        page.view.selectPlaybackCaption(playbackTrackId.takeIf { photo.id == playbackPhotoId })
     }
 
     private data object CaptionVisibilityChanged
@@ -142,6 +157,7 @@ internal class PhotoPagerAdapter(
 
 internal class PhotoPageView(context: Context) : FrameLayout(context) {
     val photo = ZoomPhotoView(context)
+    var onSelectTrack: (String?) -> Unit = {}
     var onEditCaption: (String?) -> Unit = {}
     var editor: CaptionEditor? = null
     private var boxes = emptyMap<String?, CaptionBox>()
@@ -165,6 +181,10 @@ internal class PhotoPageView(context: Context) : FrameLayout(context) {
         (boxes.keys - visible.keys).forEach { trackId -> removeView(boxes.getValue(trackId)) }
         boxes = visible.mapValues { (trackId, caption) ->
             val box = boxes[trackId] ?: CaptionBox(context).also {
+                if (trackId != null) {
+                    it.setOnClickListener { onSelectTrack(trackId) }
+                    it.onClearSelection = { onSelectTrack(null) }
+                }
                 it.onEdit = {
                     val active = editor
                     if (active == null) onEditCaption(trackId) else active.select(it)
@@ -174,6 +194,10 @@ internal class PhotoPageView(context: Context) : FrameLayout(context) {
             }
             box.apply { show(caption.text, caption.bounds, enabled) }
         }
+    }
+
+    fun selectPlaybackCaption(trackId: String?) {
+        boxes.forEach { (id, box) -> box.isSelected = trackId != null && id == trackId }
     }
 
     fun revealCaptions(reveal: Boolean, animate: Boolean) {

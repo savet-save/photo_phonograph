@@ -70,6 +70,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.TimeUnit
+import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 internal class ViewerPlaybackState : ViewModel() {
@@ -89,6 +90,11 @@ class PhotoViewerFragment : Fragment() {
     private var fastForward: FastForward? = null
     private var pageCallback: ViewPager2.OnPageChangeCallback? = null
     private var activeTrackId: String? = null
+    private var selectedCaptionTrackId: String? = null
+
+    // A dialog choice lasts for this playback. A tapped caption stays selected for replay.
+    private val playbackTargetId get() = selectedCaptionTrackId ?: activeTrackId.takeUnless { player?.atEnd == true }
+
     private var captionEdit: CaptionEditor? = null
     private var closeCaptionOnBack: OnBackPressedCallback? = null
     private var captionSelection: PopupWindow? = null
@@ -115,7 +121,7 @@ class PhotoViewerFragment : Fragment() {
         val scope = viewLifecycleOwner.lifecycleScope
         val host = requireActivity() as MainActivity
         val adapter = PhotoPagerAdapter(model.library, scope, model.captionVisibility.value,
-            model::hiddenCaptionNumbers, ::beginCaptionEdit, captionsRevealed = savedInstanceState != null)
+            model::hiddenCaptionNumbers, ::beginCaptionEdit, ::selectCaptionTrack, captionsRevealed = savedInstanceState != null)
         var leaving = false
         fun revealAfterTransition(duration: Long) {
             ui.doOnPreDraw {
@@ -133,6 +139,7 @@ class PhotoViewerFragment : Fragment() {
         selectedId = savedInstanceState?.getString(PHOTO_ID) ?: requireArguments().getString(PHOTO_ID)
         selected = null
         activeTrackId = savedInstanceState?.getString(ACTIVE_TRACK_ID)
+        selectedCaptionTrackId = savedInstanceState?.getString(SELECTED_CAPTION_TRACK_ID)
         if (hasSharedPhoto) {
             setEnterSharedElementCallback(object : SharedElementCallback() {
                 override fun onMapSharedElements(names: List<String>, sharedElements: MutableMap<String, View>) {
@@ -154,11 +161,11 @@ class PhotoViewerFragment : Fragment() {
         } else if (savedInstanceState == null) {
             revealAfterTransition(200)
         }
-        player = PhotoPlayer(model.library, scope, ::render, {
+        player = PhotoPlayer(model.library, scope, ::render) {
             fastForward = null
             render()
             model.message(getString(R.string.audio_playback_failed))
-        })
+        }
         var updatingPages = false
         var order = emptyList<String>()
 
@@ -203,7 +210,7 @@ class PhotoViewerFragment : Fragment() {
         }
         ui.play.button.setOnClickListener {
             val photo = selected ?: return@setOnClickListener
-            val track = photo.tracks.firstOrNull { it.id == activeTrackId }
+            val track = photo.tracks.firstOrNull { it.id == playbackTargetId }
             if (track != null) playTrack(photo, track)
             else requireContext().chooseTrack(getString(R.string.select_playback_track), photo.tracks) { playTrack(photo, it) }
         }
@@ -264,8 +271,12 @@ class PhotoViewerFragment : Fragment() {
         if (selected?.id != photo?.id) captionSelection?.dismiss()
         if (photo?.id != selectedId || (activeTrackId != null && photo?.tracks.orEmpty().none { it.id == activeTrackId })) {
             activeTrackId = null
+            selectedCaptionTrackId = null
             player?.release()
             fastForward = null
+        }
+        if (selectedCaptionTrackId != null && photo?.hasCaption(selectedCaptionTrackId) != true) {
+            selectedCaptionTrackId = null
         }
         selected = photo
         if (photo != null) selectedId = photo.id
@@ -296,6 +307,16 @@ class PhotoViewerFragment : Fragment() {
         tracks.any { it.id == trackId && it.caption.text.isNotBlank() }
     }
 
+    private fun selectCaptionTrack(photoId: String, trackId: String?) {
+        val photo = selected?.takeIf { it.id == photoId } ?: return
+        if (captionEdit != null || model.recordingState.value != null) return
+        if (trackId != null && !photo.hasCaption(trackId)) return
+        selectedCaptionTrackId = trackId
+        // Clearing the outline while listening should not interrupt the audio.
+        if (trackId == activeTrackId || (trackId == null && player?.playing == true)) render()
+        else activateTrack(trackId)
+    }
+
     private fun playTrack(photo: LibraryPhoto, track: AudioTrack) {
         val current = selected?.takeIf { it.id == photo.id } ?: return
         if (current.tracks.none { it.id == track.id } || model.recordingState.value != null) return
@@ -303,7 +324,7 @@ class PhotoViewerFragment : Fragment() {
         player?.toggle(photo.id, track.id)
     }
 
-    private fun activateTrack(trackId: String) {
+    private fun activateTrack(trackId: String?) {
         if (activeTrackId == trackId) return
         player?.release()
         fastForward = null
@@ -587,6 +608,7 @@ class PhotoViewerFragment : Fragment() {
         val active = recording?.photoId == photo?.id && recording != null
         val capturing = active && recording?.since != null
         val editing = captionEdit != null
+        (ui.pager.adapter as? PhotoPagerAdapter)?.showPlaybackTrack(photo?.id, selectedCaptionTrackId)
         ui.showCaptionControls(editing)
         closeCaptionOnBack?.isEnabled = editing
         val count = ui.pager.adapter?.itemCount ?: 0
@@ -682,6 +704,7 @@ class PhotoViewerFragment : Fragment() {
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString(PHOTO_ID, selectedId)
         outState.putString(ACTIVE_TRACK_ID, activeTrackId)
+        outState.putString(SELECTED_CAPTION_TRACK_ID, selectedCaptionTrackId)
         super.onSaveInstanceState(outState)
     }
 
@@ -728,6 +751,7 @@ class PhotoViewerFragment : Fragment() {
         internal const val SHARED_PHOTO = "sharedPhoto"
         internal fun photoTransitionName(id: String) = "viewer-photo-$id"
         private const val ACTIVE_TRACK_ID = "activeTrackId"
+        private const val SELECTED_CAPTION_TRACK_ID = "selectedCaptionTrackId"
     }
 }
 
@@ -805,6 +829,17 @@ internal class ViewerView(context: Context) : FrameLayout(context) {
             bottomMargin = context.dp(82)
             marginEnd = context.dp(16)
         })
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        if (!play.isVisible || play.expansion == 0f) return
+        val gap = context.dp(12)
+        val center = if (landscape) width / 2 - context.dp(32) else record.left / 2
+        val minLeft = pager.left + gap
+        val maxLeft = record.left - play.width - gap
+        val expandedLeft = (center - play.width / 2).coerceIn(minLeft, maxOf(minLeft, maxLeft))
+        play.offsetLeftAndRight(((expandedLeft - play.left) * play.expansion).roundToInt())
     }
 
     fun showCaptionControls(editing: Boolean) {

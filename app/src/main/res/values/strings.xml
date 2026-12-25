@@ -176,7 +176,7 @@
     <string name="offline_transcription_model">离线转写模型</string>
     <string name="onboarding_caption_move_text">长按字幕一秒进入编辑。点按切换字幕，拖动字幕框移动，拖动边缘调整大小。右下角可旋转，右上角可删除字幕。点「完成」保存。</string>
     <string name="onboarding_caption_move_title">移动和调整字幕</string>
-    <string name="onboarding_caption_selection_text">长按功能区的「字幕」按钮，勾选要显示的字幕。点「完成」保存。</string>
+    <string name="onboarding_caption_selection_text">单击字幕选中音轨，点播放即可收听。双击字幕取消选中。长按「字幕」可选择显示哪些字幕，点「完成」保存。</string>
     <string name="onboarding_filename">新手引导.png</string>
     <string name="open_drawer">打开侧边菜单</string>
     <string name="open_file">打开文件</string>

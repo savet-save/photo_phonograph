@@ -469,6 +469,19 @@ class DeviceSmokeTest {
                 assertTrue(record.left > play.right)
                 if (portrait) assertTrue(captions.bottom <= photo.top)
                 else assertTrue(captions.right <= photo.left)
+
+                viewer.play.render(true, true, "00:01", true, 0.2f)
+                viewer.measure(
+                    View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY),
+                )
+                viewer.layout(0, 0, width, height)
+                val bar = bounds(viewer.play)
+                assertTrue(bar.width() > play.width())
+                assertTrue(photo.contains(bar))
+                assertTrue(bar.right < record.left)
+                if (portrait) assertEquals((record.left - bar.right).toFloat(), bar.left.toFloat(), 2f)
+                else assertEquals(width / 2f - context.dp(32), bar.exactCenterX(), 2f)
             }
         }
     }
@@ -639,6 +652,66 @@ class DeviceSmokeTest {
 
             screen.onActivity { assertTrue(it.findViewById<View>(R.id.photo_playback).performClick()) }
             clickDialogButton("选择播放音轨", "1. ${first.title}", "2. ${second.title}")
+            untilPlaybackStarts(screen)
+            fun checkSelection(firstSelected: Boolean, secondSelected: Boolean) {
+                screen.onActivity {
+                    val root = it.window.decorView
+                    assertEquals(firstSelected, (root.findText(first.text)?.parent as View).isSelected)
+                    assertEquals(secondSelected, (root.findText(second.text)?.parent as View).isSelected)
+                }
+            }
+            fun finishPlayback(track: Int) {
+                // Seek close to the end, then let the player finish naturally.
+                SystemClock.sleep(300)
+                val timeline = Rect()
+                screen.onActivity {
+                    val play = it.findViewById<View>(R.id.photo_playback)
+                    assertTrue((play.parent as FloatingPlayback).timeline.getGlobalVisibleRect(timeline))
+                }
+                val down = SystemClock.uptimeMillis()
+                val nearEnd = timeline.left + timeline.width() * 0.91f
+                sendTouch(down, MotionEvent.ACTION_DOWN, timeline.exactCenterY(), nearEnd)
+                sendTouch(down, MotionEvent.ACTION_UP, timeline.exactCenterY(), nearEnd)
+                untilDisplayed(screen, audioTime(sample.tracks[track].durationMs))
+                screen.onActivity { assertTrue("Playback ended without opening a dialog", it.hasWindowFocus()) }
+            }
+            fun play() = screen.onActivity { assertTrue(it.findViewById<View>(R.id.photo_playback).performClick()) }
+
+            finishPlayback(1)
+            checkSelection(false, false)
+            play()
+            clickDialogButton("选择播放音轨", "1. ${first.title}", "2. ${second.title}")
+            untilPlaybackStarts(screen)
+            tapCaption(captionArea(screen, first.text))
+            checkSelection(true, false)
+            screen.onActivity {
+                val button = it.findViewById<MaterialButton>(R.id.photo_playback)
+                assertEquals(audioTime(sample.tracks.first().durationMs), button.text.toString())
+            }
+            play()
+            untilPlaybackStarts(screen)
+            finishPlayback(0)
+            checkSelection(true, false)
+            play()
+            untilPlaybackStarts(screen)
+            finishPlayback(0)
+            checkSelection(true, false)
+
+            val area = captionArea(screen, first.text)
+            repeat(2) {
+                val down = SystemClock.uptimeMillis()
+                sendTouch(down, MotionEvent.ACTION_DOWN, area.exactCenterY(), area.exactCenterX())
+                sendTouch(down, MotionEvent.ACTION_UP, area.exactCenterY(), area.exactCenterX())
+                SystemClock.sleep(55)
+            }
+            checkSelection(false, false)
+            play()
+            clickDialogButton("选择播放音轨", "2. ${second.title}", "1. ${first.title}", click = false)
+            instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+            untilDisplayed(screen, second.text)
+            tapCaption(captionArea(screen, second.text))
+            checkSelection(false, true)
+            play()
             untilPlaybackStarts(screen)
         }
     }

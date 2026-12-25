@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Rect
 import android.text.Layout
@@ -29,6 +30,7 @@ import kotlin.math.roundToInt
 
 internal class CaptionBox(context: Context) : FrameLayout(context) {
     var onEdit: () -> Unit = {}
+    var onClearSelection: () -> Unit = {}
     var onChange: (CaptionBounds) -> Unit = {}
     var selectedForEdit = false
         set(value) {
@@ -45,10 +47,20 @@ internal class CaptionBox(context: Context) : FrameLayout(context) {
     private val frame = Rect()
     private val startFrame = Rect()
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFC0FFDD.toInt() }
+    private val playbackOutline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFC0FFDD.toInt()
+        style = Paint.Style.STROKE
+        strokeWidth = context.dp(2).toFloat()
+        pathEffect = DashPathEffect(floatArrayOf(context.dp(7).toFloat(), context.dp(5).toFloat()), 0f)
+    }
     private val gutter = context.dp(8)
     private val handleInset = context.dp(8).toFloat()
     private val handleTouch = context.dp(28)
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
+    private val doubleTapSlop = ViewConfiguration.get(context).scaledDoubleTapSlop
+    private var lastTapTime = 0L
+    private var lastTapX = 0f
+    private var lastTapY = 0f
     private val activateEdit = Runnable { requestEdit() }
     private var savedBounds: CaptionBounds? = null
     private var captionsEnabled = false
@@ -204,7 +216,14 @@ internal class CaptionBox(context: Context) : FrameLayout(context) {
 
     override fun dispatchDraw(canvas: Canvas) {
         super.dispatchDraw(canvas)
-        if (!selectedForEdit) return
+        if (!selectedForEdit) {
+            if (isSelected && draft == null) {
+                val inset = playbackOutline.strokeWidth
+                val radius = context.dp(14) - inset
+                canvas.drawRoundRect(inset, inset, width - inset, height - inset, radius, radius, playbackOutline)
+            }
+            return
+        }
         val right = width - handleInset
         val bottom = height - handleInset
         paint.style = Paint.Style.STROKE
@@ -224,7 +243,7 @@ internal class CaptionBox(context: Context) : FrameLayout(context) {
                 if (draft == null) {
                     postDelayed(activateEdit, 1_000L)
                 } else {
-                    if (!selectedForEdit) performClick()
+                    if (!selectedForEdit) requestEdit()
                     startFrame.set(frame)
                     startBounds = draft
                     val right = event.x >= width - minOf(handleTouch, width / 3)
@@ -247,10 +266,12 @@ internal class CaptionBox(context: Context) : FrameLayout(context) {
                 if (moved) gesture?.let { adjust(it, dx, dy) }
                 if (event.actionMasked == MotionEvent.ACTION_UP) {
                     if (gesture != null && moved) draft?.let(onChange)
+                    if (draft == null && !moved && isClickable) tap(event)
                     stopGesture()
                 }
             }
             MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> {
+                moved = true
                 startBounds?.let { draft = it }
                 stopGesture()
             }
@@ -258,13 +279,21 @@ internal class CaptionBox(context: Context) : FrameLayout(context) {
         return true
     }
 
-    override fun performClick(): Boolean {
-        super.performClick()
-        requestEdit()
-        return true
+    private fun tap(event: MotionEvent) {
+        val nearLastTap = maxOf(abs(startX - lastTapX), abs(startY - lastTapY)) <= doubleTapSlop
+        if (isSelected && nearLastTap && event.eventTime - lastTapTime <= ViewConfiguration.getDoubleTapTimeout()) {
+            lastTapTime = 0L
+            onClearSelection()
+        } else {
+            lastTapTime = event.eventTime
+            lastTapX = startX
+            lastTapY = startY
+            performClick()
+        }
     }
 
     override fun onDetachedFromWindow() {
+        lastTapTime = 0L
         stopGesture()
         super.onDetachedFromWindow()
     }
